@@ -1,0 +1,241 @@
+using Lucrehulk.Core.Adb;
+using Lucrehulk.Core.Config;
+using Lucrehulk.Core.Ops;
+using Lucrehulk.Core.States;
+using Lucrehulk.Testing;
+
+namespace Lucrehulk.Core.Tests;
+
+public sealed class StateTests
+{
+    private const string Mode = "m";
+    private readonly DeviceOps _ops = new();
+    private readonly FakeAdbServer _server = new();
+    private readonly FakeDevice _device;
+    private readonly MemorySavedSettings _saved = new();
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public StateTests() => _device = _server.AddDevice("SER1");
+
+    private IState Create(StateEntry e) => StateFactory.Create(Mode, e, _ops, _saved);
+
+    private sealed class MemorySavedSettings : ISavedSettings
+    {
+        public Dictionary<(string, string, string), string?> Items { get; } = [];
+        public string? Get(string mode, string serial, string key) => Items.GetValueOrDefault((mode, serial, key));
+        public bool SaveIfAbsent(string mode, string serial, string key, string? value) => Items.TryAdd((mode, serial, key), value);
+        public void Remove(string mode, string serial, string key) => Items.Remove((mode, serial, key));
+    }
+
+    [Fact]
+    public async Task Awake_CheckFalseThenTrueAfterApply()
+    {
+        _device.Wakefulness = FakeWakefulness.Dozing;
+        var s = Create(new StateEntry { State = "awake" });
+        Assert.Equal("awake", s.Kind);
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Awake_WhileDreaming_NotSatisfied_ApplyWakes()
+    {
+        _device.Wakefulness = FakeWakefulness.Dreaming;
+        var s = Create(new StateEntry { State = "awake" });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal(FakeWakefulness.Awake, _device.Wakefulness);
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Theory]
+    [InlineData(FakeWakefulness.Asleep, true)]
+    [InlineData(FakeWakefulness.Dozing, true)]
+    [InlineData(FakeWakefulness.Dreaming, false)]
+    [InlineData(FakeWakefulness.Awake, false)]
+    public async Task Asleep_CheckMatrix(FakeWakefulness w, bool expected)
+    {
+        _device.Wakefulness = w;
+        Assert.Equal(expected, await Create(new StateEntry { State = "asleep" }).CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Asleep_ApplySleepsDevice()
+    {
+        var s = Create(new StateEntry { State = "asleep" });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Reverse_CheckFalseThenTrue_AddsOnlyMissing_FalseAfterDisconnect()
+    {
+        var s = Create(new StateEntry { State = "reverse", Ports = ["tcp:8888", "tcp:9999"] });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await _device.AddReverseAsync(new PortRule("tcp:8888", "tcp:8888"), Ct);
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+        Assert.Equal(2, _device.Reverses.Count);
+        Assert.Contains(new PortRule("tcp:9999", "tcp:9999"), _device.Reverses);
+
+        _server.SetConnection("SER1", DeviceConnection.Offline);
+        _server.SetConnection("SER1", DeviceConnection.Online);
+        Assert.False(await s.CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Forward_CheckFalseThenTrue()
+    {
+        var s = Create(new StateEntry { State = "forward", Ports = ["tcp:7777"] });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+        Assert.Equal([new PortRule("tcp:7777", "tcp:7777")], _device.Forwards);
+        _server.RestartServer();
+        Assert.False(await s.CheckAsync(_device, Ct));
+    }
+
+    private static StateEntry Foreground(string component) =>
+        new() { State = "foreground", Launch = new LaunchOptions { Component = component, ForceStop = true } };
+
+    [Fact]
+    public async Task Foreground_CheckFalseThenTrue_LaunchesWithSpec()
+    {
+        _device.AddKnownComponent("pkg/pkg.Main");
+        var s = Create(Foreground("pkg/pkg.Main"));
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+        Assert.Contains(_device.ShellCalls, c => c.SequenceEqual(["am", "start", "-S", "-n", "pkg/pkg.Main"]));
+    }
+
+    [Fact]
+    public async Task Foreground_ToleratesShorthandVersusQualified()
+    {
+        _device.AddKnownComponent("pkg/pkg.Main");
+        _device.FocusedComponent = "pkg/pkg.Main";
+        Assert.True(await Create(Foreground("pkg/.Main")).CheckAsync(_device, Ct));
+
+        _device.AddKnownComponent("pkg/.Other");
+        _device.FocusedComponent = "pkg/.Other";
+        Assert.True(await Create(Foreground("pkg/pkg.Other")).CheckAsync(_device, Ct));
+        Assert.False(await Create(Foreground("pkg/pkg.Main")).CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Foreground_ActionOnly_NeverSatisfied_AlwaysLaunches()
+    {
+        _device.OnShell(a => a.Contains("-a"), new ShellResult(0, "Starting: Intent\n", ""));
+        var s = Create(new StateEntry { State = "foreground", Launch = new LaunchOptions { Action = "android.settings.SETTINGS" } });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.False(await s.CheckAsync(_device, Ct));
+        Assert.Contains(_device.ShellCalls, c => c.SequenceEqual(["am", "start", "-a", "android.settings.SETTINGS"]));
+    }
+
+    [Fact]
+    public async Task Foreground_MapsDataAndExtras()
+    {
+        _device.AddKnownComponent("pkg/.Main");
+        var launch = new LaunchOptions { Component = "pkg/.Main", Data = "http://x/y", Extras = new() { ["k"] = "v" } };
+        await Create(new StateEntry { State = "foreground", Launch = launch }).ApplyAsync(_device, Ct);
+        Assert.Contains(_device.ShellCalls, c => c.SequenceEqual(["am", "start", "-n", "pkg/.Main", "-d", "http://x/y", "--es", "k", "v"]));
+    }
+
+    private static StateEntry Setting(string value = "600000") =>
+        new() { State = "setting", Namespace = "system", Key = "screen_off_timeout", Value = value };
+
+    [Fact]
+    public async Task Setting_SavesOriginalOnce_RevertRestoresAndClears()
+    {
+        _device.SetSetting("system", "screen_off_timeout", "30000");
+        var s = Create(Setting());
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.True(await s.CheckAsync(_device, Ct));
+        Assert.Equal("30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal("30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+
+        await s.RevertAsync(_device, Ct);
+        Assert.Equal("30000", _device.GetSetting("system", "screen_off_timeout"));
+        Assert.Empty(_saved.Items);
+    }
+
+    [Fact]
+    public async Task Setting_OriginalNull_RevertDeletes()
+    {
+        var s = Create(Setting());
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal("600000", _device.GetSetting("system", "screen_off_timeout"));
+        await s.RevertAsync(_device, Ct);
+        Assert.Null(_device.GetSetting("system", "screen_off_timeout"));
+        Assert.Contains(_device.ShellCalls, c => c.SequenceEqual(["settings", "delete", "system", "screen_off_timeout"]));
+        Assert.Empty(_saved.Items);
+    }
+
+    [Fact]
+    public async Task Setting_RevertWithoutSavedRecord_IsNoOp()
+    {
+        await Create(Setting()).RevertAsync(_device, Ct);
+        Assert.Empty(_device.ShellCalls);
+    }
+
+    [Fact]
+    public async Task Setting_ValueIsLiteralArgvEntry()
+    {
+        await Create(Setting("a b; rm -rf /")).ApplyAsync(_device, Ct);
+        Assert.Contains(_device.ShellCalls, c => c.SequenceEqual(["settings", "put", "system", "screen_off_timeout", "a b; rm -rf /"]));
+    }
+
+    [Theory]
+    [InlineData("bogus", "k")]
+    [InlineData("system", "bad key")]
+    [InlineData("system", "k;x")]
+    [InlineData("system", "")]
+    public void Setting_InvalidNamespaceOrKey_Throws(string ns, string key) =>
+        Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = "setting", Namespace = ns, Key = key, Value = "1" }));
+
+    [Fact]
+    public async Task NonSettingStates_RevertIsNoOp()
+    {
+        foreach (var e in new[] { new StateEntry { State = "awake" }, new StateEntry { State = "reverse", Ports = ["tcp:1"] } })
+            await Create(e).RevertAsync(_device, Ct);
+        Assert.Empty(_device.ShellCalls);
+        Assert.Empty(_device.Reverses);
+    }
+
+    [Theory]
+    [InlineData("bogus")]
+    [InlineData("")]
+    public void Factory_UnknownKind_Throws(string kind) =>
+        Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = kind }));
+
+    [Theory]
+    [InlineData("reverse", "Ports")]
+    [InlineData("forward", "Ports")]
+    [InlineData("foreground", "Launch")]
+    [InlineData("setting", "Namespace")]
+    public void Factory_MissingRequiredField_NamesField(string kind, string field)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = kind }));
+        Assert.Contains(field, ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("key")]
+    [InlineData("value")]
+    public void Factory_SettingMissingKeyOrValue_NamesField(string field)
+    {
+        var e = new StateEntry { State = "setting", Namespace = "system", Key = field == "key" ? null : "k", Value = field == "value" ? null : "1" };
+        var ex = Assert.Throws<ArgumentException>(() => Create(e));
+        Assert.Contains(field, ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Factory_KindIsCaseInsensitive() =>
+        Assert.Equal("awake", Create(new StateEntry { State = "Awake" }).Kind);
+}

@@ -26,6 +26,7 @@ public sealed class FakeDevice : IAdbDevice
     private readonly List<(Func<IReadOnlyList<string>, bool> Match, ShellResult Result)> _scripts = [];
     private readonly HashSet<string> _knownComponents = new(FocusFixtures.Keys);
     private readonly List<string> _forceStopped = [];
+    private readonly Dictionary<string, string> _settings = [];
 
     internal FakeDevice(string serial, DeviceConnection connection)
     {
@@ -42,6 +43,22 @@ public sealed class FakeDevice : IAdbDevice
     public IReadOnlyList<PortRule> Reverses { get { lock (_gate) return [.. _reverses]; } }
     public IReadOnlyList<PortRule> Forwards { get { lock (_gate) return [.. _forwards]; } }
     public IReadOnlyList<string> ForceStopped { get { lock (_gate) return [.. _forceStopped]; } }
+
+    /// <summary>Sets a system setting directly (key is <c>namespace/key</c>); a null value removes it.</summary>
+    public void SetSetting(string ns, string key, string? value)
+    {
+        lock (_gate)
+        {
+            if (value is null) _settings.Remove($"{ns}/{key}");
+            else _settings[$"{ns}/{key}"] = value;
+        }
+    }
+
+    /// <summary>Reads a setting directly; null when unset.</summary>
+    public string? GetSetting(string ns, string key)
+    {
+        lock (_gate) return _settings.GetValueOrDefault($"{ns}/{key}");
+    }
 
     /// <summary>Registers an activity that <c>am start -n</c> will accept.</summary>
     public void AddKnownComponent(string component) { lock (_gate) _knownComponents.Add(component); }
@@ -125,6 +142,19 @@ public sealed class FakeDevice : IAdbDevice
                 case "KEYCODE_SLEEP": Wakefulness = FakeWakefulness.Dozing; break; // real devices only reach Dozing
             }
             return Ok("");
+        }
+
+        if (argv.Count == 4 && argv[0] == "settings" && argv[1] == "get")
+            return Ok((_settings.GetValueOrDefault($"{argv[2]}/{argv[3]}") ?? "null") + "\n");
+        if (argv.Count == 5 && argv[0] == "settings" && argv[1] == "put")
+        {
+            _settings[$"{argv[2]}/{argv[3]}"] = argv[4];
+            return Ok("");
+        }
+        if (argv.Count == 4 && argv[0] == "settings" && argv[1] == "delete")
+        {
+            var existed = _settings.Remove($"{argv[2]}/{argv[3]}");
+            return Ok($"{(existed ? 1 : 0)}\n");
         }
 
         if (argv.Count >= 2 && argv[0] == "am" && argv[1] == "start")

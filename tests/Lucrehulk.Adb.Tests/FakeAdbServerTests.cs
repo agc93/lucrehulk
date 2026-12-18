@@ -8,6 +8,19 @@ public sealed class FakeAdbServerTests
     private static readonly CancellationToken Ct = CancellationToken.None;
 
     [Fact]
+    public async Task Settings_GetPutDelete_AreEmulated()
+    {
+        var dev = new FakeAdbServer().AddDevice("S1");
+        Assert.Equal("null\n", (await dev.ShellAsync(["settings", "get", "system", "k"], Ct)).StdOut);
+        await dev.ShellAsync(["settings", "put", "system", "k", "42"], Ct);
+        Assert.Equal("42\n", (await dev.ShellAsync(["settings", "get", "system", "k"], Ct)).StdOut);
+        Assert.Equal("42", dev.GetSetting("system", "k"));
+        await dev.ShellAsync(["settings", "delete", "system", "k"], Ct);
+        Assert.Null(dev.GetSetting("system", "k"));
+        Assert.Equal("null\n", (await dev.ShellAsync(["settings", "get", "system", "k"], Ct)).StdOut);
+    }
+
+    [Fact]
     public async Task Rules_ClearedWhenDeviceLeavesOnline()
     {
         var server = new FakeAdbServer();
