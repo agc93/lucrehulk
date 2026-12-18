@@ -51,7 +51,10 @@ public sealed class FakeAdbServer : IAdbServer
         }
     }
 
-    public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(true);
+    /// <summary>When false, <see cref="IsReachableAsync"/> reports the server as down.</summary>
+    public bool Reachable { get; set; } = true;
+
+    public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(Reachable);
 
     public IAdbDevice GetDevice(string serial)
     {

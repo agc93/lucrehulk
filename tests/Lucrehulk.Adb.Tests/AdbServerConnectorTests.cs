@@ -1,0 +1,169 @@
+using Lucrehulk.Core.Config;
+using Lucrehulk.Testing;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Lucrehulk.Adb.Tests;
+
+public sealed class AdbServerConnectorTests
+{
+    private sealed class FakeRunner(Func<IReadOnlyList<string>, int> onRun) : IProcessRunner
+    {
+        public List<IReadOnlyList<string>> Runs { get; } = [];
+
+        public Task<int> RunAsync(IReadOnlyList<string> argv, CancellationToken ct)
+        {
+            Runs.Add(argv);
+            return Task.FromResult(onRun(argv));
+        }
+    }
+
+    private static async Task<T> Drive<T>(Task<T> task, FakeTimeProvider time)
+    {
+        while (!task.IsCompleted)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Yield();
+        }
+        return await task;
+    }
+
+    [Fact]
+    public async Task FakeServer_ReachableFlag_ControlsProbe()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        Assert.False(await server.IsReachableAsync(CancellationToken.None));
+        server.Reachable = true;
+        Assert.True(await server.IsReachableAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Reachable_ReturnsTrue_RunsNothing()
+    {
+        var runner = new FakeRunner(_ => 0);
+        var c = new AdbServerConnector(new FakeAdbServer(), new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, new FakeTimeProvider());
+        Assert.True(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Empty(runner.Runs);
+    }
+
+    [Fact]
+    public async Task Unreachable_NoStartCommand_ReturnsFalse_RunsNothing()
+    {
+        var runner = new FakeRunner(_ => 0);
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions(), runner, new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Empty(runner.Runs);
+    }
+
+    [Fact]
+    public async Task Unreachable_WithCommand_RunsArgvOnce_ThenReturnsTrueWhenReachable()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        string[] argv = ["adb", "-a", "start-server"];
+        var runner = new FakeRunner(_ => 0);
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = argv }, runner, time);
+
+        var task = c.TryEnsureReachableAsync(CancellationToken.None);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        server.Reachable = true; // comes up after the command ran
+        Assert.True(await Drive(task, time));
+        Assert.Single(runner.Runs);
+        Assert.Equal(argv, runner.Runs[0]);
+    }
+
+    [Fact]
+    public async Task Unreachable_WithCommand_NeverComesUp_GivesUpAfterTenSeconds()
+    {
+        var runner = new FakeRunner(_ => 0);
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, time);
+        var start = time.GetUtcNow();
+
+        Assert.False(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+        Assert.Single(runner.Runs);
+        var elapsed = time.GetUtcNow() - start;
+        Assert.InRange(elapsed, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(11));
+    }
+
+    [Fact]
+    public async Task StartCommandFails_ReturnsFalse_WithoutWaiting()
+    {
+        var runner = new FakeRunner(_ => 1);
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Single(runner.Runs);
+        Assert.Contains("exit", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task RunnerThrows_ReturnsFalse_DoesNotCrash()
+    {
+        var runner = new FakeRunner(_ => throw new System.ComponentModel.Win32Exception("nope"));
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["missing"] }, runner, new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.NotNull(c.LastFailure);
+    }
+
+    [Theory]
+    [InlineData("adb", "kill-server")]
+    [InlineData("sh", "-c", "kill-server")]
+    public async Task ConfiguredKillServer_IsRejected_NeverRun(params string[] argv)
+    {
+        var runner = new FakeRunner(_ => 0);
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = argv }, runner, new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Empty(runner.Runs);
+        Assert.Contains("kill-server", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task NeverConstructsOwnKillCommand()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        var runner = new FakeRunner(_ => 0);
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, time);
+        await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time);
+        Assert.DoesNotContain(runner.Runs, r => r.Any(a => a.Contains("kill")));
+    }
+
+    [Fact]
+    public async Task Cancellation_Propagates()
+    {
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 0), new FakeTimeProvider());
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.TryEnsureReachableAsync(cts.Token));
+    }
+}
+
+public sealed class ProcessRunnerTests
+{
+    [Fact]
+    public async Task RunsRealCommand_ReturnsExitCode()
+    {
+        var runner = new ProcessRunner();
+        Assert.Equal(0, await runner.RunAsync(["true"], CancellationToken.None));
+        Assert.Equal(1, await runner.RunAsync(["false"], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ArgsPassedAsList_NotShellInterpreted()
+    {
+        // If a shell were involved, "; exit 3" would run; as a plain arg to test it is just text.
+        Assert.Equal(0, await new ProcessRunner().RunAsync(["test", "a b; exit 3", "=", "a b; exit 3"], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task NonexistentBinary_ReturnsMinusOne()
+    {
+        Assert.Equal(-1, await new ProcessRunner().RunAsync(["/nonexistent/lucrehulk-no-such-binary"], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Cancellation_KillsProcess()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new ProcessRunner().RunAsync(["sleep", "30"], cts.Token));
+    }
+}
