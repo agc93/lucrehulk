@@ -29,41 +29,13 @@ namespace Lucrehulk.Daemon.Modes;
 /// bookkeeping it runs to completion (bounded only by the supervisor's lifetime), so a dropped client never leaves
 /// a mode half-started or half-ended.
 /// </remarks>
-public sealed class ModeSupervisor : IDisposable
+public sealed partial class ModeSupervisor : IDisposable
 {
-    private sealed class DeviceRuntime(string name, string serial)
-    {
-        public string Name { get; } = name;
-        public string Serial { get; } = serial;
-        public bool Satisfied;
-        public string? LastError;
-    }
-
-    private sealed class ModeRuntime(string name, ModeOptions options, IReadOnlyList<IState> states,
-        IReadOnlyList<(string Name, string Serial)> configured)
-    {
-        public string Name { get; } = name;
-        public ModeOptions Options { get; } = options;
-        public IReadOnlyList<IState> States { get; } = states;
-        public IReadOnlyList<(string Name, string Serial)> Configured { get; } = configured;
-        public SemaphoreSlim Lock { get; } = new(1, 1);
-
-        // Guarded by the supervisor's _sync.
-        public bool Active;
-        public Lease? Lease;
-        public DateTimeOffset StartedAt;
-        public long Generation;
-        public ITimer? Timer;
-        public List<DeviceRuntime> Devices = [];
-        public List<string> Released = [];
-    }
-
     private readonly IAdbServer _server;
     private readonly IDeviceTracker _tracker;
     private readonly DeviceOps _ops;
     private readonly DeviceQueue _queue;
-    private readonly StateStore _store;
-    private readonly PersistedState _state;
+    private readonly ModePersistence _persistence;
     private readonly TimeProvider _time;
     private readonly ILogger<ModeSupervisor>? _logger;
     private readonly object _sync = new();
@@ -74,9 +46,6 @@ public sealed class ModeSupervisor : IDisposable
     // Guarded by _sync. Generations are never reused, so a timer from an abandoned arm can never match a later one.
     private long _generations;
 
-    /// <summary>The longest a lease timer is armed for; well under the ~49.7-day limit of system timers.</summary>
-    private static readonly TimeSpan MaxArm = TimeSpan.FromDays(30);
-
     public ModeSupervisor(LucrehulkOptions options, IAdbServer server, IDeviceTracker tracker, DeviceOps ops,
         DeviceQueue queue, StateStore store, PersistedState state, TimeProvider time,
         ILogger<ModeSupervisor>? logger = null)
@@ -86,8 +55,7 @@ public sealed class ModeSupervisor : IDisposable
         _tracker = tracker;
         _ops = ops;
         _queue = queue;
-        _store = store;
-        _state = state;
+        _persistence = new ModePersistence(state, store);
         _time = time;
         _logger = logger;
 
@@ -125,7 +93,7 @@ public sealed class ModeSupervisor : IDisposable
                     var renewalTimer = CreateLeaseTimer(m, lease, renewal);
                     try
                     {
-                        Persist(new ActiveMode(m.Name, lease, m.StartedAt, ReleasedOrNull(m)));
+                        _persistence.Upsert(new ActiveMode(m.Name, lease, m.StartedAt, ReleasedOrNull(m)));
                     }
                     catch
                     {
@@ -147,7 +115,7 @@ public sealed class ModeSupervisor : IDisposable
                 var startedAt = _time.GetUtcNow();
                 try
                 {
-                    Persist(new ActiveMode(m.Name, lease, startedAt));
+                    _persistence.Upsert(new ActiveMode(m.Name, lease, startedAt));
                 }
                 catch
                 {
@@ -228,7 +196,7 @@ public sealed class ModeSupervisor : IDisposable
                 if (!m.Active) return;
                 var device = m.Devices.Find(d => d.Serial == serial);
                 if (device is null) return;
-                Persist(new ActiveMode(m.Name, m.Lease!, m.StartedAt, [.. m.Released, serial]));
+                _persistence.Upsert(new ActiveMode(m.Name, m.Lease!, m.StartedAt, [.. m.Released, serial]));
                 m.Devices.Remove(device);
                 m.Released.Add(serial);
             }
@@ -304,8 +272,7 @@ public sealed class ModeSupervisor : IDisposable
             m.Released = [];
             // The end has happened on the devices, so memory stays inactive even if saving fails (the exception
             // still reaches the caller); the next successful save writes the corrected list.
-            _state.ActiveModes.RemoveAll(a => a.Mode == m.Name);
-            _store.Save(_state);
+            _persistence.Remove(m.Name);
         }
         _logger?.LogInformation("mode {Mode} ended", m.Name);
     }
@@ -443,94 +410,6 @@ public sealed class ModeSupervisor : IDisposable
         }
     }
 
-    /// <summary>
-    /// Creates (but does not install) the timer for a finite lease, or returns null for an infinite one. A timer's due
-    /// time is limited (about 49.7 days on <see cref="TimeProvider.System"/>), so it is armed for at most
-    /// <see cref="MaxArm"/>. When it fires before the lease has passed it re-arms for the remainder (see
-    /// <see cref="ExpireAsync"/>). Caller holds _sync.
-    /// </summary>
-    private ITimer? CreateLeaseTimer(ModeRuntime m, Lease lease, long generation)
-    {
-        if (lease.ExpiresAt is not { } expiresAt) return null;
-        var due = expiresAt - _time.GetUtcNow();
-        if (due < TimeSpan.Zero) due = TimeSpan.Zero;
-        if (due > MaxArm) due = MaxArm;
-        return _time.CreateTimer(OnLeaseTimer, (m, generation), due, Timeout.InfiniteTimeSpan);
-    }
-
-    // Caller holds _sync. Installs the new timer first, then disposes the old one.
-    private static void ReplaceTimer(ModeRuntime m, ITimer? timer)
-    {
-        var old = m.Timer;
-        m.Timer = timer;
-        if (!ReferenceEquals(old, timer)) old?.Dispose();
-    }
-
-    // ExpireAsync catches and logs everything, so the task is safe to drop.
-    private void OnLeaseTimer(object? state)
-    {
-        var (m, generation) = ((ModeRuntime, long))state!;
-        _ = ExpireAsync(m, generation);
-    }
-
-    private async Task ExpireAsync(ModeRuntime m, long generation)
-    {
-        try
-        {
-            await m.Lock.WaitAsync(_shutdown.Token).ConfigureAwait(false);
-            try
-            {
-                lock (_sync)
-                {
-                    // A renewal, restart or stop since this timer was armed: not ours to act on.
-                    if (!m.Active || m.Generation != generation || m.Lease?.ExpiresAt is not { } expiresAt) return;
-                    if (_time.GetUtcNow() < expiresAt)
-                    {
-                        // Armed for less than the whole lease (MaxArm): wait for the remainder, same generation.
-                        ReplaceTimer(m, CreateLeaseTimer(m, m.Lease, generation));
-                        return;
-                    }
-                }
-                _logger?.LogInformation("mode {Mode}: lease expired", m.Name);
-                await StopLockedAsync(m, generation).ConfigureAwait(false);
-            }
-            finally
-            {
-                m.Lock.Release();
-            }
-        }
-        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
-        {
-        }
-        catch (ObjectDisposedException) when (_disposed)
-        {
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "mode {Mode}: ending on lease expiry failed", m.Name);
-        }
-    }
-
-    // Caller holds _sync. Writes the mode's entry and saves; a failed save restores the entry and propagates before
-    // the caller changes any in-memory state.
-    private void Persist(ActiveMode entry)
-    {
-        var i = _state.ActiveModes.FindIndex(a => a.Mode == entry.Mode);
-        var previous = i >= 0 ? _state.ActiveModes[i] : null;
-        if (i >= 0) _state.ActiveModes[i] = entry;
-        else _state.ActiveModes.Add(entry);
-        try
-        {
-            _store.Save(_state);
-        }
-        catch
-        {
-            if (previous is not null) _state.ActiveModes[i] = previous;
-            else _state.ActiveModes.Remove(entry);
-            throw;
-        }
-    }
-
     // Caller holds _sync.
     private bool TryGetOwnerLocked(string serial, [MaybeNullWhen(false)] out string mode)
     {
@@ -555,27 +434,4 @@ public sealed class ModeSupervisor : IDisposable
                 return new DeviceModeStatus(d.Name, connection,
                     m.Active && d.Satisfied && connection == DeviceConnection.Online, d.LastError);
             }));
-
-    private static IReadOnlyList<string>? ReleasedOrNull(ModeRuntime m) => m.Released.Count == 0 ? null : [.. m.Released];
-
-    private static List<DeviceRuntime> Fresh(ModeRuntime m) => [.. m.Configured.Select(c => new DeviceRuntime(c.Name, c.Serial))];
-
-    /// <summary>Serialises setting-state bookkeeping with the supervisor's other <see cref="PersistedState"/> use.</summary>
-    private sealed class LockedSavedSettings(object gate, ISavedSettings inner) : ISavedSettings
-    {
-        public string? Get(string mode, string serial, string key)
-        {
-            lock (gate) return inner.Get(mode, serial, key);
-        }
-
-        public bool SaveIfAbsent(string mode, string serial, string key, string? value)
-        {
-            lock (gate) return inner.SaveIfAbsent(mode, serial, key, value);
-        }
-
-        public void Remove(string mode, string serial, string key)
-        {
-            lock (gate) inner.Remove(mode, serial, key);
-        }
-    }
 }
