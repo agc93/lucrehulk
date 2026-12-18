@@ -11,7 +11,8 @@ public sealed partial class ModeSupervisor
     /// Settles the device's <see cref="PendingEnd"/> records now that it is back. Within the mode's return window the
     /// mode's end actions (only those, in order) run on it and the record is removed; past the window, for a mode no
     /// longer configured, or when the device now belongs to a live mode (whose states take precedence), the record is
-    /// removed without running anything. Errors are recorded on the mode's device status and logged, never thrown.
+    /// removed without running anything. Errors are recorded on the mode's device status and logged, never thrown; if the step passes the step timeout,
+    /// the records not yet settled stay for the device's next return.
     /// Runs in the device's lane, and looks the records up again there, so two returns never run them twice.
     /// </summary>
     private async Task RunPendingEndsAsync(string serial, CancellationToken ct)
@@ -20,7 +21,16 @@ public sealed partial class ModeSupervisor
         {
             if (!_pendingEnds.Any(serial)) return;
         }
-        await _queue.RunAsync(serial, t => SettlePendingEndsAsync(serial, t), ct).ConfigureAwait(false);
+        try
+        {
+            await _queue.RunAsync(serial, t => RunStepAsync(s => SettlePendingEndsAsync(serial, s), t), ct)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            // Records not yet settled stay for the device's next return (within the window).
+            _logger?.LogWarning("device {Serial} returned: running the end actions owed to it {Reason}", serial, ex.Message);
+        }
     }
 
     private async Task<bool> SettlePendingEndsAsync(string serial, CancellationToken ct)

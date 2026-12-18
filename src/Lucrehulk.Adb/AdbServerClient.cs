@@ -5,10 +5,20 @@ using Lucrehulk.Core.Config;
 namespace Lucrehulk.Adb;
 
 /// <summary>Thin client of the adb server's text protocol. Never starts or stops the server.</summary>
-public sealed class AdbServerClient(AdbOptions options) : IAdbServer
+/// <param name="options">Where the adb server listens.</param>
+/// <param name="shellTimeout">The longest one shell command may take from opening the request to its exit code
+/// (default <see cref="DefaultShellTimeout"/>). A command still running then is abandoned with a
+/// <see cref="TimeoutException"/>, so a device that stops answering never blocks its caller for ever.</param>
+public sealed class AdbServerClient(AdbOptions options, TimeSpan? shellTimeout = null) : IAdbServer
 {
+    /// <summary>Default overall deadline of one shell command.</summary>
+    public static readonly TimeSpan DefaultShellTimeout = TimeSpan.FromSeconds(120);
+
     internal string Host => options.Host;
     internal int Port => options.Port;
+    internal TimeSpan ShellTimeout { get; } = shellTimeout is { } t && t > TimeSpan.Zero
+        ? t
+        : shellTimeout is null ? DefaultShellTimeout : throw new ArgumentOutOfRangeException(nameof(shellTimeout));
 
     public async Task<bool> IsReachableAsync(CancellationToken ct)
     {

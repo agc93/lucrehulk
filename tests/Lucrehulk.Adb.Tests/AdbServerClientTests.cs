@@ -377,6 +377,44 @@ public sealed class AdbServerClientTests
     }
 
     [Fact]
+    public async Task Shell_NeverFinishing_TimesOutAtTheOverallDeadline()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.WriteAsync(StubConnection.ShellPacket(1, "still running"));
+            await c.HoldAsync(); // never sends the exit packet
+        });
+        var client = new AdbServerClient(stub.Options, shellTimeout: TimeSpan.FromMilliseconds(300));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => client.GetDevice("S1").ShellAsync(["x"], Ct));
+
+        Assert.Contains("did not finish", ex.Message);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Shell_CallerCancellation_StaysACancellation()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.HoldAsync();
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new AdbServerClient(stub.Options).GetDevice("S1").ShellAsync(["x"], cts.Token));
+    }
+
+    [Fact]
     public async Task Shell_StreamEndsWithoutExitPacket_Throws()
     {
         await using var stub = new StubAdbServer(async c =>

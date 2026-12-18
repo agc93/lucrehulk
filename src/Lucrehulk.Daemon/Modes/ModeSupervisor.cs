@@ -33,8 +33,9 @@ namespace Lucrehulk.Daemon.Modes;
 /// actions have started.
 /// <para>
 /// Cancellation. The caller's token covers waiting for the mode lock. Once a start or stop has committed its
-/// bookkeeping it runs to completion (bounded only by the supervisor's lifetime), so a dropped client never leaves
-/// a mode half-started or half-ended.
+/// bookkeeping it runs to completion (bounded by the supervisor's lifetime), so a dropped client never leaves a mode
+/// half-started or half-ended. Each step of device work in a lane is also bounded by the step timeout: a device command
+/// that never returns is abandoned and recorded as the device's error, so a stop or expiry always completes.
 /// </para>
 /// <para>
 /// Files: leases in <c>ModeSupervisor.Leases.cs</c>; enforcement, <see cref="RecheckAsync"/> and device events in
@@ -52,6 +53,7 @@ public sealed partial class ModeSupervisor : IDisposable
     private readonly PendingEndTracker _pendingEnds;
     private readonly RecheckCoalescer _rechecks;
     private readonly TimeProvider _time;
+    private readonly TimeSpan _stepTimeout;
     private readonly ILogger<ModeSupervisor>? _logger;
     private readonly object _sync = new();
     private readonly Dictionary<string, ModeRuntime> _modes = new(StringComparer.Ordinal);
@@ -63,11 +65,16 @@ public sealed partial class ModeSupervisor : IDisposable
     // Guarded by _sync. Generations are never reused, so a timer from an abandoned arm can never match a later one.
     private long _generations;
 
+    /// <param name="stepTimeout">The longest one step of a mode's device work may run in a device's lane (applying
+    /// the keep states, ending, settling owed end actions, a named action) before it is abandoned and recorded as timed
+    /// out; measured on <paramref name="time"/>. Default <see cref="DefaultStepTimeout"/>.</param>
     public ModeSupervisor(LucrehulkOptions options, IAdbServer server, IDeviceTracker tracker, DeviceOps ops,
         DeviceQueue queue, StateStore store, PersistedState state, TimeProvider time,
-        ILogger<ModeSupervisor>? logger = null)
+        ILogger<ModeSupervisor>? logger = null, TimeSpan? stepTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (stepTimeout is { } st) ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(st, TimeSpan.Zero, nameof(stepTimeout));
+        _stepTimeout = stepTimeout ?? DefaultStepTimeout;
         _server = server;
         _tracker = tracker;
         _ops = ops;
@@ -207,12 +214,12 @@ public sealed partial class ModeSupervisor : IDisposable
                 throw new ModeNotActiveException(mode, action);
             runs = [.. m.Devices
                 .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
-                .Select(d => _queue.RunAsync(d.Serial, async t =>
+                .Select(d => _queue.RunAsync(d.Serial, t => RunStepAsync(async s =>
                 {
                     await Task.Yield();
-                    await ModeActions.RunAsync(_ops, _server.GetDevice(d.Serial), entry, t).ConfigureAwait(false);
+                    await ModeActions.RunAsync(_ops, _server.GetDevice(d.Serial), entry, s).ConfigureAwait(false);
                     return true;
-                }, ct))];
+                }, t), ct))];
         }
 
         var all = Task.WhenAll(runs);

@@ -16,7 +16,27 @@ public sealed class AdbDevice : IAdbDevice
 
     public string Serial { get; }
 
+    /// <exception cref="TimeoutException">The command did not finish within the client's shell timeout, or the adb
+    /// server did not answer the request in time.</exception>
     public async Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct)
+    {
+        // An overall deadline on top of the caller's token: a command that never exits (or a device that stops
+        // answering mid-stream) must not hold its caller, and with it the device's queue, for ever.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(_server.ShellTimeout);
+        try
+        {
+            return await ShellCoreAsync(argv, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(deadline.IsCancellationRequested
+                ? $"adb shell command did not finish within {_server.ShellTimeout.TotalSeconds:0.###}s"
+                : "the adb server did not answer the shell request in time");
+        }
+    }
+
+    private async Task<ShellResult> ShellCoreAsync(IReadOnlyList<string> argv, CancellationToken ct)
     {
         using var conn = await OpenTransportAsync(ct);
         using (var timeout = AdbServerClient.Timeout(ct))
@@ -28,7 +48,7 @@ public sealed class AdbDevice : IAdbDevice
         var stdout = new MemoryStream();
         var stderr = new MemoryStream();
         var header = new byte[5];
-        // The command itself may run long, so only the caller's token bounds the packet loop.
+        // The command itself may run long, so only the overall shell deadline bounds the packet loop.
         while (await conn.TryReadExactAsync(header, ct))
         {
             var length = BitConverter.ToInt32(header, 1);

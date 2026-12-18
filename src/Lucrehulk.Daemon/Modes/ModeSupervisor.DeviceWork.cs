@@ -6,6 +6,31 @@ namespace Lucrehulk.Daemon.Modes;
 // The work a mode does on one device, always inside that device's DeviceQueue lane: applying keep states, ending.
 public sealed partial class ModeSupervisor
 {
+    /// <summary>Default for the <c>stepTimeout</c> constructor argument.</summary>
+    public static readonly TimeSpan DefaultStepTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Runs one step of lane work with a deadline of the step timeout on <see cref="_time"/>, linked to
+    /// <paramref name="ct"/> (the supervisor's lifetime). A device command that never returns would otherwise hold the
+    /// device's lane for good, and with it every later check, stop or expiry of the mode. Past the deadline the step is
+    /// abandoned and a <see cref="TimeoutException"/> ("timed out after 60s") is thrown for the caller to record;
+    /// cancellation of <paramref name="ct"/> (shutdown) still surfaces as cancellation.
+    /// </summary>
+    private async Task<T> RunStepAsync<T>(Func<CancellationToken, Task<T>> step, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(_stepTimeout, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try
+        {
+            // WaitAsync: the lane is freed at the deadline even if the step ignores its token.
+            return await step(linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"timed out after {_stepTimeout.TotalSeconds:0.###}s");
+        }
+    }
+
     /// <summary>
     /// Applies the mode's <c>keep</c> states, in list order, to one device through its queue lane, and records the
     /// outcome on <paramref name="d"/>. A device that is not Online is left untouched and unsatisfied. Once in the lane
@@ -28,7 +53,7 @@ public sealed partial class ModeSupervisor
             {
                 lock (_sync)
                     skipped = !IsLiveMemberLocked(m, d) || _tracker.GetConnection(d.Serial) != DeviceConnection.Online;
-                return skipped ? Task.FromResult<string?>(null) : ApplyStatesAsync(m, d.Serial, t);
+                return skipped ? Task.FromResult<string?>(null) : RunStepAsync(s => ApplyStatesAsync(m, d.Serial, s), t);
             }, ct).ConfigureAwait(false);
             if (skipped)
             {
@@ -101,7 +126,8 @@ public sealed partial class ModeSupervisor
         List<string> errors;
         try
         {
-            errors = await _queue.RunAsync(d.Serial, t => EndStepsAsync(m, d.Serial, t), ct).ConfigureAwait(false);
+            errors = await _queue.RunAsync(d.Serial, t => RunStepAsync(s => EndStepsAsync(m, d.Serial, s), t), ct)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -78,7 +78,23 @@ public sealed class FakeDevice : IAdbDevice
         }
     }
 
-    public Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct)
+    /// <summary>
+    /// Awaited before each shell call is handled (outside the device lock), with the call's token. Lets a test hold a
+    /// call, for example until its token is cancelled, to stand in for a command that never returns.
+    /// </summary>
+    public Func<IReadOnlyList<string>, CancellationToken, Task>? BeforeShell { get; set; }
+
+    public Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct) =>
+        BeforeShell is { } hook ? HookedShellAsync(hook, argv, ct) : ShellCore(argv, ct);
+
+    private async Task<ShellResult> HookedShellAsync(Func<IReadOnlyList<string>, CancellationToken, Task> hook,
+        IReadOnlyList<string> argv, CancellationToken ct)
+    {
+        await hook(argv, ct);
+        return await ShellCore(argv, ct);
+    }
+
+    private Task<ShellResult> ShellCore(IReadOnlyList<string> argv, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         lock (_gate)

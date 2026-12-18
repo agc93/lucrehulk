@@ -1,4 +1,5 @@
 using Lucrehulk.Core.Adb;
+using Lucrehulk.Core.Config;
 using Lucrehulk.Core.Modes;
 using Lucrehulk.Core.Ops;
 using Lucrehulk.Daemon.Modes;
@@ -631,6 +632,111 @@ public sealed partial class ModeSupervisorTests
         Assert.Equal(new ActiveMode("dash", Lease.Infinite, startedAt), Assert.Single(_store.Load().ActiveModes));
         Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
         Assert.Empty(Mutations(DashSerial));
+    }
+
+    // ---- Hung device commands -----------------------------------------------------------------------------------
+
+    private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(60);
+
+    // Holds the first shell call on the device matching the fragment until the call's token is cancelled.
+    private static TaskCompletionSource Hang(FakeDevice device, string fragment)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var armed = 1;
+        device.BeforeShell = async (argv, ct) =>
+        {
+            if (!string.Join(' ', argv).Contains(fragment, StringComparison.Ordinal) || Interlocked.Exchange(ref armed, 0) == 0)
+                return;
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+        return entered;
+    }
+
+    [Fact]
+    public async Task AHungEndActionTimesOutAndTheStopStillCompletes()
+    {
+        _options.Modes["pair"].End = [new ActionEntry { Action = "sleep" }];
+        var sup = Supervisor();
+        await sup.StartAsync("pair", Lease.Infinite, Bounded);
+        var entered = Hang(_dash, "KEYCODE_SLEEP");
+
+        var stop = sup.StopAsync("pair", Bounded);
+        await entered.Task.WaitAsync(Bounded);
+        await WaitForAsync(() => SleepCount(SideSerial) == 1); // the other device is not held up
+        _time.Advance(StepTimeout - TimeSpan.FromSeconds(1));
+        await SettleAsync();
+        Assert.False(stop.IsCompleted);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await stop.WaitAsync(Bounded);
+
+        var status = sup.GetStatus("pair")!;
+        Assert.False(status.Active);
+        Assert.Contains("timed out after 60s", status.Devices["dash"].LastError);
+        Assert.Null(status.Devices["side"].LastError);
+        Assert.Empty(_store.Load().ActiveModes);
+        Assert.False(sup.TryGetOwner(DashSerial, out _));
+
+        // The device's lane is free again: the mode can start and stop normally.
+        _dash.BeforeShell = null;
+        await sup.StartAsync("pair", Lease.Infinite, Bounded);
+        await sup.StopAsync("pair", Bounded);
+        Assert.Equal(2, SleepCount(DashSerial));
+    }
+
+    [Fact]
+    public async Task AHungCheckTimesOutAndEnforcementCarriesOn()
+    {
+        var sup = Supervisor();
+        await sup.StartAsync("pair", Lease.Infinite, Bounded);
+        var entered = Hang(_dash, "dumpsys power");
+
+        _time.Advance(Interval); // this tick's check of dash never returns
+        await entered.Task.WaitAsync(Bounded);
+        _time.Advance(StepTimeout);
+        await WaitForAsync(() => sup.GetStatus("pair")!.Devices["dash"].LastError?.Contains("timed out") == true);
+        Assert.False(sup.GetStatus("pair")!.Devices["dash"].Satisfied);
+
+        // The tick finished, so the next one runs for both devices.
+        await SettleAsync();
+        _side.FocusedComponent = HomeComponent;
+        _dash.FocusedComponent = HomeComponent;
+        _time.Advance(Interval);
+        await WaitForAsync(() => _side.FocusedComponent == AppComponent);
+        await WaitForAsync(() => sup.GetStatus("pair")!.Devices["dash"].Satisfied);
+        Assert.Null(sup.GetStatus("pair")!.Devices["dash"].LastError);
+    }
+
+    [Fact]
+    public async Task AHungNamedActionTimesOutAsAFailure()
+    {
+        var sup = Supervisor();
+        await sup.StartAsync("teleprompter", Lease.Infinite, Bounded);
+        var entered = Hang(_phone, "KEYCODE_DPAD_RIGHT");
+
+        var action = sup.RunNamedActionAsync("teleprompter", "next", Bounded);
+        await entered.Task.WaitAsync(Bounded);
+        _time.Advance(StepTimeout);
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => action.WaitAsync(Bounded));
+        Assert.Contains("timed out after 60s", ex.Message);
+        await sup.StopAsync("teleprompter", Bounded); // the lane is free
+    }
+
+    [Fact]
+    public async Task ShutdownDuringAHungCommandIsACancellationNotATimeout()
+    {
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var entered = Hang(_dash, "dumpsys power");
+        var recheck = sup.RecheckAsync(DashSerial, Bounded);
+        await entered.Task.WaitAsync(Bounded);
+
+        sup.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => recheck);
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("timed out"));
     }
 
     // ---- Wall-clock expiry (suspend) ----------------------------------------------------------------------------
