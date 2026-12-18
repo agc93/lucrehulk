@@ -24,7 +24,7 @@ public sealed class LucrehulkPaths
             // Read directly: Xdg.Directories falls back to /run/user/<uid>, but we must fail clearly.
             var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
             return !string.IsNullOrEmpty(runtimeDir) && Path.IsPathRooted(runtimeDir)
-                ? runtimeDir
+                ? Path.Combine(runtimeDir, AppName)
                 : throw new XdgRuntimeDirUnsetException();
         }
     }

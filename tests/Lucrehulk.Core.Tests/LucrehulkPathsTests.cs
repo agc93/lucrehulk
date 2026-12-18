@@ -76,10 +76,18 @@ public sealed class LucrehulkPathsTests : IDisposable
     }
 
     [Fact]
+    public void RuntimeDir_AppendsLucrehulk()
+    {
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "/run/user/1000");
+
+        Assert.Equal("/run/user/1000/lucrehulk", new LucrehulkPaths().RuntimeDir);
+    }
+
+    [Fact]
     public void SocketPath_EndsWithLucrehulkSock()
     {
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "/run/user/1000");
 
-        Assert.Equal("/run/user/1000/lucrehulk.sock", new LucrehulkPaths().SocketPath);
+        Assert.Equal("/run/user/1000/lucrehulk/lucrehulk.sock", new LucrehulkPaths().SocketPath);
     }
 }
