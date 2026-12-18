@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -79,7 +80,16 @@ public sealed class UnixSocketApi : IAsyncDisposable
         PrepareSocketPath(socketPath);
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
-        builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, ""); // never a TCP address from the environment
+        // No configuration at all: environment variables (ASPNETCORE_URLS, *_HTTP_PORTS, Kestrel__Endpoints__...) and
+        // appsettings files would otherwise add TCP listeners next to the socket. Kestrel binds its "Kestrel" section,
+        // and the server its URLs, from this configuration when it starts, so emptying it here covers both.
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [WebHostDefaults.ServerUrlsKey] = "", // never a TCP address
+            [WebHostDefaults.HttpPortsKey] = "",
+            [WebHostDefaults.HttpsPortsKey] = "",
+        });
         builder.WebHost.ConfigureKestrel(o =>
         {
             o.AddServerHeader = false;

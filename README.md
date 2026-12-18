@@ -140,7 +140,7 @@ At start the daemon checks, and exits with status 1 and a message naming the key
 | Persisted state (`state.json`: active modes, leases, saved settings, pending ends) | `$XDG_STATE_HOME/lucrehulk/` (default `~/.local/state/lucrehulk/`) |
 | Socket | `$XDG_RUNTIME_DIR/lucrehulk/lucrehulk.sock` (directory mode 0700) |
 
-`XDG_RUNTIME_DIR` must be set and absolute; there is no fallback. systemd user sessions set it.
+`XDG_RUNTIME_DIR` must be set and absolute; there is no fallback. systemd user sessions set it. The socket is the daemon's only listener: ASP.NET Core settings such as `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`, `Kestrel__Endpoints__...` or an `appsettings.json` are ignored, so no TCP port is ever opened.
 
 A `state.json` that is not valid JSON or not a valid state is moved aside to `state.json.corrupt-<UTC time>` in the same directory, with a warning in the journal naming that file and the reason, and the daemon starts with no active modes.
 

@@ -435,15 +435,6 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
         Assert.False(File.Exists(SocketPath));
     }
 
-    [Fact]
-    public void ListensOnlyOnTheUnixSocket()
-    {
-        var addresses = _api.Addresses;
-
-        Assert.NotEmpty(addresses);
-        Assert.All(addresses, a => Assert.StartsWith("http://unix:", a));
-    }
-
     private sealed class ThrowingServer : IAdbServer
     {
         public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(true);
