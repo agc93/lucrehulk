@@ -23,6 +23,12 @@ ExecStart=%h/.local/bin/lucrehulkd
 Restart=on-failure
 RestartSec=2
 
+# If adb.start_command starts an adb installed on the host, that server runs in this unit's
+# control group and is killed by `systemctl --user stop/restart lucrehulkd` (with it go all
+# adb reverse/forward rules). Prefer lucrehulk-adb.service for a host adb, or uncomment this so
+# only lucrehulkd itself is stopped (reasoned from systemd's defaults, not verified):
+# KillMode=process
+
 # Exit code 1 means the configuration is invalid and 2 means the environment is wrong (no
 # XDG_RUNTIME_DIR, another daemon running). Restarting cannot fix either, so do not retry.
 RestartPreventExitStatus=1 2

@@ -108,6 +108,8 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 | `foreground` | `launch` (required) | The focused component equals `launch.component`. When it is not, the launch is run and the daemon waits up to 3 seconds for the app to come to the front before reporting that the state did not hold. A launch without `component` cannot be checked, so it is run on every check. |
 | `setting` | `namespace` (`system`, `secure` or `global`), `key`, `value` (all required) | `settings get <namespace> <key>` equals `value`. The original value is saved and restored when the mode ends; a key that was unset is deleted again. |
 
+**Prefer a `component` launch for a `foreground` state.** Only a component can be compared with the focused window. A launch with only an `action` (for example a `VIEW` intent with a `data` URL) can never be checked, so it is launched again at every check: a browser showing a URL reloads it every `check_interval` (every 10 seconds by default), and with `force_stop` the app restarts each time. Use action-only launches for `end` entries and named actions, where they run once.
+
 An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
 
 A `launch` table has:
@@ -223,6 +225,8 @@ lucrehulk needs an adb server; there are three ways to provide one. Use one of t
    ```
 
    The command must start the server in the background and exit, as `adb start-server` does. A command that runs the server in the foreground (such as `adb nodaemon server` from the systemd recipe) never exits: the daemon stops waiting for it after 30 seconds, leaves it running, carries on once the server answers and logs a warning; use the systemd unit (option 2) for a foreground server instead. When the server still cannot be reached, the reason (command refused, not found, non-zero exit code, or no answer) is part of the "adb device tracking interrupted, retrying" warning in the journal.
+
+   **Under systemd, prefer option 2 for an adb installed on the host.** A server started by `start_command` is a child of `lucrehulkd`, so it runs in `lucrehulkd.service`'s control group, and with systemd's default `KillMode=control-group` a `systemctl --user stop` or `restart lucrehulkd` also kills that adb server, which drops every `adb reverse`/`forward` rule (also those of other tools). Either run the server from `lucrehulk-adb.service`, or add `KillMode=process` to the `[Service]` section of `lucrehulkd.service` so only the daemon itself is stopped. An adb inside a distrobox container is probably not affected, as the server then runs in the container's own processes rather than under the unit. This is reasoned from how systemd and podman place processes, not verified.
 
    Any command containing `kill-server` is refused. The daemon never kills or restarts a running server. There is no mode in which lucrehulk manages the adb binary itself.
 
