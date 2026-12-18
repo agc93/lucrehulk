@@ -594,6 +594,38 @@ public sealed partial class ModeSupervisorTests
         await WaitForAsync(() => _phone.Wakefulness == FakeWakefulness.Awake);
     }
 
+    [Fact]
+    public async Task ShutdownRacingResumeNeverDropsAPersistedMode()
+    {
+        var startedAt = _time.GetUtcNow() - TimeSpan.FromDays(1);
+        Seed(s => s.ActiveModes.Add(new ActiveMode("dash", Lease.Infinite, startedAt)));
+        var hooked = new HookedTimeProvider(_clock);
+        var sup = Supervisor(hooked);
+        // The host stops between ResumeAsync's own checks and the resume of the mode (as if from another thread).
+        hooked.BeforeNextGetUtcNow = sup.Dispose;
+
+        await sup.ResumeAsync(Bounded);
+
+        Assert.Equal(new ActiveMode("dash", Lease.Infinite, startedAt), Assert.Single(_store.Load().ActiveModes));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Empty(Mutations(DashSerial));
+    }
+
+    // Runs a callback once, on the next GetUtcNow call, then behaves as the inner provider.
+    private sealed class HookedTimeProvider(TimeProvider inner) : TimeProvider
+    {
+        public Action? BeforeNextGetUtcNow;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Exchange(ref BeforeNextGetUtcNow, null)?.Invoke();
+            return inner.GetUtcNow();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            inner.CreateTimer(callback, state, dueTime, period);
+    }
+
     // ---- Named actions (fixes) ----------------------------------------------------------------------------------
 
     [Fact]

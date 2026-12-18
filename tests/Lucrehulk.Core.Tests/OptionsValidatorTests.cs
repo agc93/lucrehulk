@@ -81,4 +81,17 @@ public sealed class OptionsValidatorTests
 
         Assert.Contains(OptionsValidator.Validate(o), e => e.Contains(path));
     }
+
+    [Fact]
+    public void Validate_DurationTooLargeForATimeSpan_IsAnErrorNotACrash()
+    {
+        var o = Valid();
+        o.Daemon.CheckInterval = "9999999999999999999999h";
+        o.Modes["ddu"].ReturnWindow = "9999999999999999999999s";
+
+        var errors = OptionsValidator.Validate(o);
+
+        Assert.Contains(errors, e => e.StartsWith("daemon:check_interval:", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.StartsWith("modes:ddu:return_window:", StringComparison.Ordinal));
+    }
 }

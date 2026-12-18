@@ -195,15 +195,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
             throw BadRequest("A lease is required (for example 30s, 5m, 1h or infinite).");
         if (text == "infinite") return Lease.Infinite;
         var duration = TimeSpan.Zero;
-        var valid = text.Length <= MaxLeaseTextLength;
-        try
-        {
-            valid = valid && DurationParser.TryParse(text, out duration);
-        }
-        catch (OverflowException)
-        {
-            valid = false; // DurationParser does not guard a value too large for a TimeSpan
-        }
+        var valid = text.Length <= MaxLeaseTextLength && DurationParser.TryParse(text, out duration);
         if (!valid)
             throw BadRequest($"Invalid lease '{Truncate(text)}'. Use a positive duration such as 30s, 5m or 1h, or 'infinite'.");
         if (duration > MaxLease)

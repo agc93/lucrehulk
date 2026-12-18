@@ -10,10 +10,17 @@ public sealed partial class ModeSupervisor
     private bool _resumed; // guarded by _sync
 
     /// <summary>
-    /// Subscribes to the tracker's device events and resumes the persisted state. The daemon host (Task 14) calls this
-    /// exactly once at startup, after constructing the supervisor and before serving requests; a second call throws.
+    /// Subscribes to the tracker's device events and resumes the persisted state. Call it exactly once at daemon
+    /// startup, after constructing the supervisor and before serving requests; a second call throws.
     /// </summary>
     /// <remarks>
+    /// Ordering. Call it only once the device tracker has delivered its first device list (or a bounded wait for it
+    /// has passed). Resume acts on the devices that are Online at that moment: before the first list every device
+    /// reads as Offline, so an expired lease would end without running its end actions on devices that are in fact
+    /// attached, and resumed modes would not be re-checked until each device's next event or interval check.
+    /// <para>
+    /// A <see cref="Dispose"/> racing resume leaves every persisted mode in place, so the next start resumes it.
+    /// </para>
     /// <list type="bullet">
     /// <item>A persisted mode no longer in configuration is dropped with a warning.</item>
     /// <item>A finite lease that expired while the daemon was down ends through the normal stop path (end actions on
@@ -132,6 +139,12 @@ public sealed partial class ModeSupervisor
         catch (OperationCanceledException) when (ct.IsCancellationRequested || _shutdown.IsCancellationRequested)
         {
             throw;
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+            // The daemon is stopping. The entry stays persisted, so the next start resumes the mode: shutdown must
+            // never erase a mode (an infinite lease in particular) that the user did not stop.
+            return;
         }
         catch (Exception ex)
         {

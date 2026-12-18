@@ -2,7 +2,10 @@ using System.Globalization;
 
 namespace Lucrehulk.Core.Config;
 
-/// <summary>Parses short durations such as <c>10s</c>, <c>5m</c> and <c>1h</c>. Rejects zero and negative values.</summary>
+/// <summary>
+/// Parses short durations such as <c>10s</c>, <c>5m</c> and <c>1h</c>. Rejects zero and negative values, values that
+/// round to zero ticks, and values too large for a <see cref="TimeSpan"/>; never throws <see cref="OverflowException"/>.
+/// </summary>
 public static class DurationParser
 {
     public static TimeSpan Parse(string s) =>
@@ -30,7 +33,14 @@ public static class DurationParser
             return false;
         }
 
-        d = unit * n;
+        // A huge number parses to a large (or infinite) double; check the range before TimeSpan would throw.
+        var ticks = Math.Round(n * unit.Ticks);
+        if (!double.IsFinite(ticks) || ticks < 1 || ticks >= TimeSpan.MaxValue.Ticks)
+        {
+            return false;
+        }
+
+        d = TimeSpan.FromTicks((long)ticks);
         return true;
     }
 }
