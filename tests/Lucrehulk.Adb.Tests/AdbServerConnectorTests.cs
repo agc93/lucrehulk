@@ -145,6 +145,66 @@ public sealed class AdbServerConnectorTests
     }
 
     [Fact]
+    public async Task Unreachable_NoStartCommand_SaysWhy()
+    {
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { Port = 5038 }, new FakeRunner(_ => 0), new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Contains("127.0.0.1:5038", c.LastFailure);
+        Assert.Contains("start_command", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task StartCommandCannotBeStarted_SaysSo()
+    {
+        var runner = new FakeRunner(_ => ProcessRunner.StartFailed);
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["no-such-adb", "start-server"] }, runner, new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Contains("could not be started", c.LastFailure);
+        Assert.Contains("no-such-adb", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task StartCommandRan_ServerNeverAnswers_SaysSo()
+    {
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 0), time);
+        Assert.False(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+        Assert.Contains("did not answer within 10s", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task StartCommandStillRunning_ServerUp_IsReachable_WithAWarning()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        var time = new FakeTimeProvider();
+        var runner = new FakeRunner(_ => { server.Reachable = true; return ProcessRunner.StillRunning; });
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "nodaemon", "server"] }, runner, time);
+
+        Assert.True(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+
+        Assert.Null(c.LastFailure);
+        Assert.Contains("did not exit within 30s", c.LastWarning);
+        Assert.Contains("adb start-server", c.LastWarning);
+
+        // The next call finds the server up at once: no start command, so no warning.
+        Assert.True(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Null(c.LastWarning);
+    }
+
+    [Fact]
+    public async Task StartCommandStillRunning_ServerNotUp_FailsWithTheReason()
+    {
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "nodaemon", "server"] },
+            new FakeRunner(_ => ProcessRunner.StillRunning), time);
+
+        Assert.False(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+
+        Assert.Contains("did not exit within 30s", c.LastFailure);
+        Assert.Contains("in the background", c.LastFailure);
+    }
+
+    [Fact]
     public async Task Cancellation_Propagates()
     {
         var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 0), new FakeTimeProvider());
@@ -184,6 +244,41 @@ public sealed class ProcessRunnerTests
         var exit = await new ProcessRunner().RunAsync(["sh", "-c", "sleep 3 & exit 0"], CancellationToken.None);
         Assert.Equal(0, exit);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task NeverExitingCommand_StopsWaitingAtTheLimit_WithoutKillingIt()
+    {
+        var dir = Directory.CreateTempSubdirectory("lucrehulk-runner-");
+        var pidFile = Path.Combine(dir.FullName, "pid");
+        var time = new FakeTimeProvider();
+        var runner = new ProcessRunner(time, TimeSpan.FromSeconds(30));
+        var ct = TestContext.Current.CancellationToken;
+        System.Diagnostics.Process? child = null;
+        try
+        {
+            var run = runner.RunAsync(["sh", "-c", $"echo $$ > '{pidFile}'; exec sleep 60"], ct);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (!(File.Exists(pidFile) && File.ReadAllText(pidFile).Trim().Length > 0) && sw.Elapsed < TimeSpan.FromSeconds(10))
+                await Task.Delay(10, ct);
+            child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim()));
+            time.Advance(TimeSpan.FromSeconds(29));
+            await Task.Delay(50, ct);
+            Assert.False(run.IsCompleted);
+
+            time.Advance(TimeSpan.FromSeconds(1));
+
+            Assert.Equal(ProcessRunner.StillRunning, await run.WaitAsync(TimeSpan.FromSeconds(10), ct));
+            await Task.Delay(200, ct);
+            child.Refresh();
+            Assert.False(child.HasExited); // left running: it may be the adb server itself
+        }
+        finally
+        {
+            if (child is { HasExited: false }) child.Kill();
+            child?.Dispose();
+            dir.Delete(recursive: true);
+        }
     }
 
     [Fact]

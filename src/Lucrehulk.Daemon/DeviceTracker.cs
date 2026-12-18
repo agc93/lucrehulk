@@ -142,8 +142,13 @@ public sealed class DeviceTracker : BackgroundService, IDeviceTracker
         if (!await _connector.TryEnsureReachableAsync(ct))
         {
             ApplyList([], force: false);
-            throw new InvalidOperationException("adb server is not reachable");
+            // The reason (for example why adb.start_command failed) ends up in the retry warning.
+            throw new InvalidOperationException(_connector.LastFailure is { } why
+                ? $"adb server is not reachable: {why}"
+                : "adb server is not reachable");
         }
+        if (_connector.LastWarning is { } warning)
+            _logger?.LogWarning("adb server reachable, but: {Warning}", warning);
 
         var received = false;
         try

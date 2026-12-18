@@ -219,6 +219,8 @@ lucrehulk needs an adb server; there are three ways to provide one. Use one of t
    start_command = ["distrobox", "enter", "adb", "--", "adb", "start-server"]
    ```
 
+   The command must start the server in the background and exit, as `adb start-server` does. A command that runs the server in the foreground (such as `adb nodaemon server` from the systemd recipe) never exits: the daemon stops waiting for it after 30 seconds, leaves it running, carries on once the server answers and logs a warning; use the systemd unit (option 2) for a foreground server instead. When the server still cannot be reached, the reason (command refused, not found, non-zero exit code, or no answer) is part of the "adb device tracking interrupted, retrying" warning in the journal.
+
    Any command containing `kill-server` is refused. The daemon never kills or restarts a running server. There is no mode in which lucrehulk manages the adb binary itself.
 
 See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for what lucrehulk's own adb client does and why it is not built on a third-party library.

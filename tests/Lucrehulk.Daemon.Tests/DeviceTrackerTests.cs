@@ -4,6 +4,7 @@ using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Config;
 using Lucrehulk.Daemon;
 using Lucrehulk.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Lucrehulk.Daemon.Tests;
@@ -332,6 +333,90 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
+
+    // ---- start_command failures in the log ----------------------------------------------------------------------
+
+    private sealed class ScriptedRunner(Func<int> exit) : IProcessRunner
+    {
+        public Task<int> RunAsync(IReadOnlyList<string> argv, CancellationToken ct) => Task.FromResult(exit());
+    }
+
+    private sealed class ListLogger : ILogger<DeviceTracker>
+    {
+        private readonly List<(LogLevel Level, string Message)> _entries = [];
+
+        public IReadOnlyList<(LogLevel Level, string Message)> Entries
+        {
+            get { lock (_entries) return [.. _entries]; }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries) _entries.Add((logLevel, formatter(state, exception)));
+        }
+    }
+
+    private async Task<ListLogger> StartWithCommandAsync(string[] command, Func<int> exit)
+    {
+        var log = new ListLogger();
+        var connector = new AdbServerConnector(_server, new AdbOptions { StartCommand = command }, new ScriptedRunner(exit), _time);
+        _tracker = new DeviceTracker(_server, connector, _time, Debounce, log);
+        _tracker.Changed += e => { _events.Writer.TryWrite(e); return Task.CompletedTask; };
+        await _tracker.StartAsync(CancellationToken.None);
+        return log;
+    }
+
+    private static bool Warned(ListLogger log, string fragment) =>
+        log.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains(fragment, StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData(new[] { "adb", "kill-server" }, 0, "kill-server")]
+    [InlineData(new[] { "adb", "start-server" }, 1, "start_command failed (exit code 1)")]
+    [InlineData(new[] { "no-such-adb", "start-server" }, ProcessRunner.StartFailed, "could not be started")]
+    public async Task Start_command_failures_are_logged_with_their_reason(string[] command, int exit, string reason)
+    {
+        _server.Reachable = false;
+        var log = await StartWithCommandAsync(command, () => exit);
+
+        await AdvanceUntilAsync(() => Warned(log, reason));
+        Assert.True(Warned(log, "adb server is not reachable"));
+    }
+
+    [Fact]
+    public async Task A_start_command_that_never_exits_is_reported_and_tracking_proceeds_once_the_server_answers()
+    {
+        _server.AddDevice("S1");
+        _server.Reachable = false;
+        var log = await StartWithCommandAsync(["adb", "nodaemon", "server"], () => ProcessRunner.StillRunning);
+
+        await AdvanceUntilAsync(() => Warned(log, "did not exit within 30s"));
+        Assert.True(Warned(log, "in the background"));
+
+        _server.Reachable = true;
+        await AdvanceUntilAsync(() => _events.Reader.Count >= 1);
+        Assert.Equal(new DeviceEvent("S1", DeviceEventKind.Connected), await NextAsync());
+    }
+
+    [Fact]
+    public async Task A_start_command_still_running_when_the_server_comes_up_is_still_reported()
+    {
+        _server.AddDevice("S1");
+        _server.Reachable = false;
+        var log = await StartWithCommandAsync(["adb", "nodaemon", "server"], () =>
+        {
+            _server.Reachable = true; // the foreground server is up, but the command never exits
+            return ProcessRunner.StillRunning;
+        });
+
+        await AdvanceUntilAsync(() => _events.Reader.Count >= 1);
+        Assert.Equal(new DeviceEvent("S1", DeviceEventKind.Connected), await NextAsync());
+        Assert.True(Warned(log, "did not exit within 30s"));
     }
 
     [Fact]

@@ -63,7 +63,7 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         var options = LoadOptions(paths.ConfigDir, ConfigOverrides);
         var time = TimeProvider ?? System.TimeProvider.System;
         var adbFactory = AdbServerFactory ?? (o => new AdbServerClient(o));
-        var runner = ProcessRunner ?? new ProcessRunner();
+        var runner = ProcessRunner ?? new ProcessRunner(time);
 
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
         {
