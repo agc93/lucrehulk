@@ -20,6 +20,7 @@ public sealed class ModeSupervisorTests : IDisposable
     private readonly RecordingServer _server;
     private readonly FakeTracker _tracker = new();
     private readonly FakeTimeProvider _time = new();
+    private readonly LimitedTimeProvider _clock;
     private readonly LucrehulkOptions _options = Options();
     private readonly FakeDevice _dash;
     private readonly FakeDevice _phone;
@@ -31,6 +32,7 @@ public sealed class ModeSupervisorTests : IDisposable
     public ModeSupervisorTests()
     {
         _server = new RecordingServer(_fake);
+        _clock = new LimitedTimeProvider(_time);
         _dash = AddDevice(DashSerial);
         _phone = AddDevice(PhoneSerial);
         _side = AddDevice(SideSerial);
@@ -110,12 +112,13 @@ public sealed class ModeSupervisorTests : IDisposable
         },
     };
 
-    private ModeSupervisor Supervisor()
+    // Every supervisor sees the fake clock through LimitedTimeProvider, which enforces the real timer due-time limit.
+    private ModeSupervisor Supervisor(TimeProvider? time = null)
     {
         _store = new StateStore(_dir);
         _state = _store.Load();
         return _supervisor = new ModeSupervisor(_options, _server, _tracker, new DeviceOps(), new DeviceQueue(),
-            _store, _state, _time);
+            _store, _state, time ?? _clock);
     }
 
     private static CancellationToken Bounded => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
@@ -516,6 +519,135 @@ public sealed class ModeSupervisorTests : IDisposable
         foreach (var m in modes) await sup.StopAsync(m, Bounded);
         Assert.Empty(_store.Load().ActiveModes);
         Assert.All(sup.GetAll(), s => Assert.False(s.Active));
+    }
+
+    private int SleepCount(string serial) =>
+        Mutations(serial).Count(m => m == "shell input keyevent KEYCODE_SLEEP");
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(1000)]
+    public async Task LongLeaseStartsAppliesAndExpiresExactlyAtExpiry(int days)
+    {
+        var sup = Supervisor();
+        var lease = Lease.For(TimeSpan.FromDays(days), _time);
+
+        var status = await sup.StartAsync("dash", lease, Bounded);
+
+        Assert.True(status.Active);
+        Assert.True(status.Devices["dash"].Satisfied);
+        Assert.Equal(lease.ExpiresAt, status.LeaseExpiresAt);
+
+        // Advance in chunks across the arm cap; every fire before expiry re-arms instead of ending the mode.
+        var chunk = TimeSpan.FromDays(7);
+        while (lease.ExpiresAt!.Value - _time.GetUtcNow() > chunk)
+        {
+            _time.Advance(chunk);
+            await Task.Delay(1, TestContext.Current.CancellationToken);
+            Assert.True(sup.GetStatus("dash")!.Active);
+        }
+        _time.Advance(lease.ExpiresAt.Value - _time.GetUtcNow() - TimeSpan.FromSeconds(1));
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+        Assert.True(sup.GetStatus("dash")!.Active);
+        Assert.Equal(0, SleepCount(DashSerial));
+        Assert.True(_clock.TimersCreated >= 2); // the capped timer fired early and re-armed
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
+
+        Assert.Equal(1, SleepCount(DashSerial));
+        Assert.Empty(_store.Load().ActiveModes);
+        _time.Advance(TimeSpan.FromDays(60));
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+        Assert.Equal(1, SleepCount(DashSerial));
+    }
+
+    [Fact]
+    public async Task LongLeaseStartsWithTheSystemTimeProvider()
+    {
+        var sup = Supervisor(TimeProvider.System);
+
+        var status = await sup.StartAsync("dash", Lease.For(TimeSpan.FromDays(60), TimeProvider.System), Bounded);
+
+        Assert.True(status.Active);
+        Assert.True(status.Devices["dash"].Satisfied);
+    }
+
+    [Fact]
+    public async Task FailedArmOnStartChangesNothing()
+    {
+        var sup = Supervisor();
+        _clock.FailNextTimer = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => sup.StartAsync("dash", Lease.For(TimeSpan.FromDays(60), _time), Bounded));
+
+        Assert.False(sup.GetStatus("dash")!.Active);
+        Assert.False(sup.TryGetOwner(DashSerial, out _));
+        Assert.Empty(_server.Calls(DashSerial));
+        Assert.Empty(_state.ActiveModes);
+        Assert.Empty(_store.Load().ActiveModes);
+    }
+
+    [Fact]
+    public async Task FailedArmOnRenewalKeepsTheOldLeaseAndTimer()
+    {
+        var sup = Supervisor();
+        var original = Lease.For(TimeSpan.FromMinutes(5), _time);
+        await sup.StartAsync("dash", original, Bounded);
+        _clock.FailNextTimer = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => sup.StartAsync("dash", Lease.For(TimeSpan.FromDays(60), _time), Bounded));
+
+        Assert.Equal(original.ExpiresAt, sup.GetStatus("dash")!.LeaseExpiresAt);
+        Assert.Equal(original, Assert.Single(_state.ActiveModes).Lease);
+        Assert.Equal(original, Assert.Single(_store.Load().ActiveModes).Lease);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
+        Assert.Equal(1, SleepCount(DashSerial));
+    }
+
+    /// <summary>
+    /// Wraps the fake clock and enforces the real <see cref="TimeProvider.System"/> timer limit (a due time or period
+    /// above 4294967294 ms throws), which <see cref="FakeTimeProvider"/> does not. Can also fail the next timer.
+    /// </summary>
+    private sealed class LimitedTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private const long MaxMilliseconds = 4294967294;
+        private int _created;
+
+        public bool FailNextTimer { get; set; }
+
+        public int TimersCreated => Volatile.Read(ref _created);
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Check(dueTime, nameof(dueTime));
+            Check(period, nameof(period));
+            if (FailNextTimer)
+            {
+                FailNextTimer = false;
+                throw new InvalidOperationException("simulated timer creation failure");
+            }
+            Interlocked.Increment(ref _created);
+            return inner.CreateTimer(callback, state, dueTime, period);
+        }
+
+        private static void Check(TimeSpan value, string name)
+        {
+            var ms = (long)value.TotalMilliseconds;
+            if (ms < -1 || ms > MaxMilliseconds)
+                throw new ArgumentOutOfRangeException(name, ms, $"{name} must be less than or equal to '{MaxMilliseconds}'.");
+        }
     }
 
     private sealed class FakeTracker : IDeviceTracker

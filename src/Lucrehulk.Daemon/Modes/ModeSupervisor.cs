@@ -71,6 +71,12 @@ public sealed class ModeSupervisor : IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
+    // Guarded by _sync. Generations are never reused, so a timer from an abandoned arm can never match a later one.
+    private long _generations;
+
+    /// <summary>The longest a lease timer is armed for; well under the ~49.7-day limit of system timers.</summary>
+    private static readonly TimeSpan MaxArm = TimeSpan.FromDays(30);
+
     public ModeSupervisor(LucrehulkOptions options, IAdbServer server, IDeviceTracker tracker, DeviceOps ops,
         DeviceQueue queue, StateStore store, PersistedState state, TimeProvider time,
         ILogger<ModeSupervisor>? logger = null)
@@ -113,11 +119,22 @@ public sealed class ModeSupervisor : IDisposable
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (m.Active)
                 {
-                    // Renewal: last caller wins; nothing is applied again.
-                    Persist(new ActiveMode(m.Name, lease, m.StartedAt, ReleasedOrNull(m)));
+                    // Renewal: last caller wins; nothing is applied again. The new timer is created before anything
+                    // is committed, and the old one is disposed only once the new lease is in place.
+                    var renewal = ++_generations;
+                    var renewalTimer = CreateLeaseTimer(m, lease, renewal);
+                    try
+                    {
+                        Persist(new ActiveMode(m.Name, lease, m.StartedAt, ReleasedOrNull(m)));
+                    }
+                    catch
+                    {
+                        renewalTimer?.Dispose();
+                        throw;
+                    }
                     m.Lease = lease;
-                    m.Generation++;
-                    ArmTimer(m);
+                    m.Generation = renewal;
+                    ReplaceTimer(m, renewalTimer);
                     return Status(m);
                 }
 
@@ -125,15 +142,25 @@ public sealed class ModeSupervisor : IDisposable
                     if (TryGetOwnerLocked(serial, out var owner) && owner != m.Name)
                         throw new ModeConflictException(m.Name, owner);
 
+                var generation = ++_generations;
+                var timer = CreateLeaseTimer(m, lease, generation); // a failure here leaves nothing changed
                 var startedAt = _time.GetUtcNow();
-                Persist(new ActiveMode(m.Name, lease, startedAt));
+                try
+                {
+                    Persist(new ActiveMode(m.Name, lease, startedAt));
+                }
+                catch
+                {
+                    timer?.Dispose();
+                    throw;
+                }
                 m.Active = true;
                 m.Lease = lease;
                 m.StartedAt = startedAt;
-                m.Generation++;
+                m.Generation = generation;
                 m.Devices = Fresh(m);
                 m.Released = [];
-                ArmTimer(m);
+                ReplaceTimer(m, timer);
                 devices = [.. m.Devices];
             }
 
@@ -268,9 +295,8 @@ public sealed class ModeSupervisor : IDisposable
         {
             m.Active = false;
             m.Lease = null;
-            m.Generation++;
-            m.Timer?.Dispose();
-            m.Timer = null;
+            m.Generation = ++_generations;
+            ReplaceTimer(m, null);
             var ended = m.Devices;
             m.Devices = Fresh(m);
             foreach (var d in m.Devices)
@@ -417,16 +443,27 @@ public sealed class ModeSupervisor : IDisposable
         }
     }
 
-    // Caller holds _sync. Replaces the timer; when a finite lease passes, the mode ends exactly as StopAsync ends it.
-    private void ArmTimer(ModeRuntime m)
+    /// <summary>
+    /// Creates (but does not install) the timer for a finite lease, or returns null for an infinite one. A timer's due
+    /// time is limited (about 49.7 days on <see cref="TimeProvider.System"/>), so it is armed for at most
+    /// <see cref="MaxArm"/>. When it fires before the lease has passed it re-arms for the remainder (see
+    /// <see cref="ExpireAsync"/>). Caller holds _sync.
+    /// </summary>
+    private ITimer? CreateLeaseTimer(ModeRuntime m, Lease lease, long generation)
     {
-        m.Timer?.Dispose();
-        m.Timer = null;
-        if (m.Lease?.ExpiresAt is not { } expiresAt) return;
+        if (lease.ExpiresAt is not { } expiresAt) return null;
         var due = expiresAt - _time.GetUtcNow();
         if (due < TimeSpan.Zero) due = TimeSpan.Zero;
-        var generation = m.Generation;
-        m.Timer = _time.CreateTimer(OnLeaseTimer, (m, generation), due, Timeout.InfiniteTimeSpan);
+        if (due > MaxArm) due = MaxArm;
+        return _time.CreateTimer(OnLeaseTimer, (m, generation), due, Timeout.InfiniteTimeSpan);
+    }
+
+    // Caller holds _sync. Installs the new timer first, then disposes the old one.
+    private static void ReplaceTimer(ModeRuntime m, ITimer? timer)
+    {
+        var old = m.Timer;
+        m.Timer = timer;
+        if (!ReferenceEquals(old, timer)) old?.Dispose();
     }
 
     // ExpireAsync catches and logs everything, so the task is safe to drop.
@@ -443,6 +480,17 @@ public sealed class ModeSupervisor : IDisposable
             await m.Lock.WaitAsync(_shutdown.Token).ConfigureAwait(false);
             try
             {
+                lock (_sync)
+                {
+                    // A renewal, restart or stop since this timer was armed: not ours to act on.
+                    if (!m.Active || m.Generation != generation || m.Lease?.ExpiresAt is not { } expiresAt) return;
+                    if (_time.GetUtcNow() < expiresAt)
+                    {
+                        // Armed for less than the whole lease (MaxArm): wait for the remainder, same generation.
+                        ReplaceTimer(m, CreateLeaseTimer(m, m.Lease, generation));
+                        return;
+                    }
+                }
                 _logger?.LogInformation("mode {Mode}: lease expired", m.Name);
                 await StopLockedAsync(m, generation).ConfigureAwait(false);
             }
