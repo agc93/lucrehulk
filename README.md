@@ -120,7 +120,14 @@ A `launch` table has:
 
 ### What is validated
 
-At start the daemon checks: durations parse; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`; every mode names at least one device and all exist; every mode has at least one `keep` entry with a known `state`; `on_return_after_end` is `none` or `run_end_actions`. The per-state requirements (`ports`, `launch`, `namespace`/`key`/`value`, and the `ports` format) are not part of this validation: a mode that breaks one stops the daemon at start with exit code 3 and a stack trace naming the problem (for example `State 'reverse' requires Ports.`). Check the journal if the daemon exits with 3.
+At start the daemon checks, and exits with status 1 and a message naming the key path of every problem if any check fails:
+
+- Durations parse; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`.
+- Every mode names at least one device, all of which exist, and has at least one `keep` entry with a known `state`. `on_return_after_end` is `none` or `run_end_actions`.
+- `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` (1 to 5 digits).
+- `foreground` has a `launch`; every `launch` (in `keep`, `end` and named actions) has a `component` or an `action`; a component is `package` or `package/Activity` made of letters, digits, `_`, `.` and `$`; an action and every extras key use letters, digits, `_` and `.`; none may start with `-`.
+- `setting` has `namespace` (`system`, `secure` or `global`), `key` (letters, digits, `_`, `.`) and `value`.
+- Every `end` entry and named action is `wake`, `sleep`, `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.
 
 ### Files and directories
 
@@ -170,7 +177,7 @@ Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`
 | Code | Meaning |
 |---|---|
 | 0 | Stopped cleanly (including on SIGTERM). |
-| 1 | Configuration error: unreadable or malformed file, wrong value type, or invalid options (the key paths are listed). |
+| 1 | Configuration error: unreadable or malformed file, wrong value type, or invalid options, including missing or invalid fields of a state or action (the key paths are listed). |
 | 2 | Environment error: `XDG_RUNTIME_DIR` unset, empty or relative; another `lucrehulkd` is running; the socket is unusable. |
 | 3 | Unexpected error. |
 
@@ -215,7 +222,7 @@ See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for wha
 
 **`The lucrehulk daemon is not running` (exit 2).** Start it with `systemctl --user start lucrehulkd` and look at `journalctl --user -u lucrehulkd`. Right after login, add `--wait 10s` to the command.
 
-**The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths; exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
+**The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths (including a state or action missing a required field, such as `reverse` without `ports`); exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
 
 **`XDG_RUNTIME_DIR is not set`.** The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
 

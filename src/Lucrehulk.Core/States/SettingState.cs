@@ -11,9 +11,6 @@ public sealed partial class SettingState : IState
     private const string UnsetRecord = "unset";
     private const string ValuePrefix = "v:";
 
-    [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
-    private static partial Regex KeyPattern();
-
     private readonly string _mode;
     private readonly ISavedSettings _saved;
     private readonly string _ns;
@@ -23,10 +20,10 @@ public sealed partial class SettingState : IState
     public SettingState(string mode, ISavedSettings saved, string ns, string key, string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        if (ns is not ("system" or "secure" or "global"))
-            throw new ArgumentException($"Invalid setting namespace '{ns}' (expected system, secure or global).", nameof(ns));
-        if (!KeyPattern().IsMatch(key))
-            throw new ArgumentException($"Invalid setting key '{key}'.", nameof(key));
+        if (!Config.EntryRules.IsSettingNamespace(ns))
+            throw new ArgumentException(Config.EntryRules.InvalidSettingNamespace(ns), nameof(ns));
+        if (!Config.EntryRules.IsSettingKey(key))
+            throw new ArgumentException(Config.EntryRules.InvalidSettingKey(key), nameof(key));
         _mode = mode;
         _saved = saved;
         _ns = ns;

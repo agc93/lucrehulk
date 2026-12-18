@@ -146,6 +146,37 @@ public sealed class StartupErrorTests : IDisposable
         AssertNoStackTrace(stderr);
     }
 
+    [Fact]
+    public async Task TheBinaryExitsWithCode1AndNamesAStateWithoutItsRequiredField()
+    {
+        WriteConfig("config.toml", EndToEndTests.Config.Replace("state = \"awake\"", "state = \"reverse\"", StringComparison.Ordinal));
+
+        var (exit, stdout, stderr) = await RunDaemonAsync(runtimeDir: Path.Combine(_root, "run"));
+
+        Assert.Equal(1, exit);
+        Assert.StartsWith("lucrehulkd: ", stderr);
+        Assert.Contains("modes:ddu:keep:0:ports: State 'reverse' requires Ports.", stderr);
+        Assert.Single(stderr.TrimEnd('\n').Split('\n'));
+        AssertNoStackTrace(stderr);
+        Assert.Equal("", stdout);
+    }
+
+    [Fact]
+    public void AnArgumentErrorWhileBuildingTheModesIsAConfigurationError()
+    {
+        WriteConfig("config.toml", EndToEndTests.Config);
+
+        var ex = BuildFails(new DaemonHostBuilder
+        {
+            Paths = Paths,
+            AdbServerFactory = _ => throw new ArgumentException("State 'x' is odd."),
+        });
+
+        Assert.Equal(DaemonExitCodes.Configuration, ex.ExitCode);
+        Assert.StartsWith("Invalid configuration: State 'x' is odd.", ex.Message);
+        Assert.DoesNotContain('\n', ex.Message);
+    }
+
     private static void AssertNoStackTrace(string text)
     {
         Assert.DoesNotContain("   at ", text);

@@ -73,11 +73,27 @@ public static class OptionsValidator
                 {
                     errors.Add($"{path}:keep:{i}:state: unknown state '{mode.Keep[i].State}' (expected one of {string.Join(", ", StateKinds.Order())})");
                 }
+                else if (EntryRules.CheckState(mode.Keep[i]) is { } problem)
+                {
+                    errors.Add($"{path}:keep:{i}:{problem.Field}: {problem.Message}");
+                }
             }
 
-            foreach (var (actionName, _) in mode.Actions)
+            for (var i = 0; i < mode.End.Count; i++)
+            {
+                if (EntryRules.CheckAction(mode.End[i]) is { } problem)
+                {
+                    errors.Add($"{path}:end:{i}:{problem.Field}: {problem.Message}");
+                }
+            }
+
+            foreach (var (actionName, action) in mode.Actions)
             {
                 CheckName(errors, $"{path}:actions:{actionName}", actionName);
+                if (EntryRules.CheckAction(action) is { } problem)
+                {
+                    errors.Add($"{path}:actions:{actionName}:{problem.Field}: {problem.Message}");
+                }
             }
         }
 

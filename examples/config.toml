@@ -12,8 +12,9 @@
 host = "127.0.0.1"
 port = 5037
 
-# Optional: a command (argv list, no shell) that starts the adb server. The daemon runs it once
-# when the server is not reachable, then waits up to 10 seconds for the server to answer.
+# Optional: a command (argv list, no shell) that starts the adb server. Each time the
+# daemon (re)connects and finds the server unreachable it runs the command, then waits up to
+# 10 seconds for the server to answer.
 # Leave this out when something else (a systemd unit, a login script) keeps the server running.
 # A command containing "kill-server" is refused. Example for an adb installed in a distrobox
 # container named "adb":

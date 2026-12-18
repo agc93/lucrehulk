@@ -15,12 +15,12 @@ internal static class ModeActions
         {
             "wake" => ops.WakeAsync(d, ct),
             "sleep" => ops.SleepAsync(d, ct),
-            "launch" => ops.LaunchAsync(d, ToSpec(a.Launch ?? throw new ArgumentException("Action 'launch' requires a Launch.")), ct),
-            "key" => ops.KeyAsync(d, a.Key ?? throw new ArgumentException("Action 'key' requires a Key."), ct),
+            "launch" => ops.LaunchAsync(d, ToSpec(a.Launch ?? throw new ArgumentException(EntryRules.LaunchActionNeedsLaunch)), ct),
+            "key" => ops.KeyAsync(d, a.Key ?? throw new ArgumentException(EntryRules.KeyActionNeedsKey), ct),
             null or "" when a.Key is not null => ops.KeyAsync(d, a.Key, ct),
             null or "" when a.Launch is not null => ops.LaunchAsync(d, ToSpec(a.Launch), ct),
-            null or "" => throw new ArgumentException("Action entry has no action, key or launch."),
-            _ => throw new ArgumentException($"Unknown action '{a.Action}'."),
+            null or "" => throw new ArgumentException(EntryRules.EmptyAction),
+            _ => throw new ArgumentException(EntryRules.UnknownAction(a.Action)),
         };
     }
 
@@ -31,6 +31,5 @@ internal static class ModeActions
         : a.Launch is not null ? "launch"
         : "(empty)";
 
-    private static LaunchSpec ToSpec(LaunchOptions l) =>
-        new(l.Component, l.Action, l.Data, l.Extras is { Count: > 0 } ? new Dictionary<string, string>(l.Extras) : null, l.ForceStop);
+    private static LaunchSpec ToSpec(LaunchOptions l) => EntryRules.ToSpec(l);
 }

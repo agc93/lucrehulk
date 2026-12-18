@@ -1,14 +1,14 @@
 # User unit for the lucrehulk daemon.
 #
 # Install:
-#   install -Dm755 lucrehulkd/* -t ~/.local/bin   # or copy the whole published folder, see below
+#   dotnet publish src/Lucrehulk.Daemon -c Release -o ~/.local/lib/lucrehulk/daemon
+#   ln -s ~/.local/lib/lucrehulk/daemon/lucrehulkd ~/.local/bin/lucrehulkd
 #   install -Dm644 lucrehulkd.service ~/.config/systemd/user/lucrehulkd.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now lucrehulkd
 #
-# The published output is a folder, not a single file: copy all of it and keep the files together,
-# for example to ~/.local/lib/lucrehulk/ and symlink ~/.local/bin/lucrehulkd to
-# ~/.local/lib/lucrehulk/lucrehulkd. Adjust ExecStart if you install elsewhere.
+# The published output is a folder, not a single file: keep the files together and link to the
+# executable, as above, rather than copying it alone. Adjust ExecStart if you install elsewhere.
 #
 # The Wants=/After= lines refer to the optional lucrehulk-adb.service. If that unit is not
 # installed they do nothing.

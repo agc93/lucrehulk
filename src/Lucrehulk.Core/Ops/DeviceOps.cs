@@ -7,20 +7,11 @@ public sealed class DeviceOperationException(string message) : Exception(message
 
 public sealed partial class DeviceOps
 {
-    [GeneratedRegex(@"^KEYCODE_[A-Z0-9_]+\z")]
-    private static partial Regex KeycodePattern();
-
     [GeneratedRegex(@"mWakefulness=(\w+)")]
     private static partial Regex WakefulnessPattern();
 
     [GeneratedRegex(@"mCurrentFocus=Window\{\S+(?: u\d+)? (?<c>[^}\s]+)\}")]
     private static partial Regex FocusPattern();
-
-    [GeneratedRegex(@"^[A-Za-z0-9_.$]+(/[A-Za-z0-9_.$]+)?\z")]
-    private static partial Regex ComponentPattern();
-
-    [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
-    private static partial Regex NamePattern();
 
     public Task WakeAsync(IAdbDevice d, CancellationToken ct) => KeyAsync(d, "KEYCODE_WAKEUP", ct);
 
@@ -29,8 +20,8 @@ public sealed partial class DeviceOps
     public async Task KeyAsync(IAdbDevice d, string keycode, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(keycode);
-        if (!KeycodePattern().IsMatch(keycode))
-            throw new ArgumentException($"Invalid keycode '{keycode}'.", nameof(keycode));
+        if (!Config.EntryRules.IsKeycode(keycode))
+            throw new ArgumentException(Config.EntryRules.InvalidKeycode(keycode), nameof(keycode));
         var result = await d.ShellAsync(["input", "keyevent", keycode], ct);
         if (result.ExitCode != 0)
             throw new DeviceOperationException($"input keyevent {keycode} failed (exit {result.ExitCode}): {Output(result)}");
@@ -39,20 +30,11 @@ public sealed partial class DeviceOps
     public async Task LaunchAsync(IAdbDevice d, LaunchSpec spec, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        if (string.IsNullOrEmpty(spec.Component) && string.IsNullOrEmpty(spec.Action))
-            throw new ArgumentException("A launch spec needs a Component or an Action.", nameof(spec));
-
-        if (!string.IsNullOrEmpty(spec.Component) && (spec.Component[0] == '-' || !ComponentPattern().IsMatch(spec.Component)))
-            throw new ArgumentException($"Invalid component '{spec.Component}'.", nameof(spec));
-        if (string.IsNullOrEmpty(spec.Component) && (spec.Action![0] == '-' || !NamePattern().IsMatch(spec.Action)))
-            throw new ArgumentException($"Invalid action '{spec.Action}'.", nameof(spec));
+        if (Config.EntryRules.LaunchError(spec) is { } problem)
+            throw new ArgumentException(problem, nameof(spec));
         if (spec.Extras is not null)
-            foreach (var (key, value) in spec.Extras)
-            {
-                if (key.Length == 0 || key[0] == '-' || !NamePattern().IsMatch(key))
-                    throw new ArgumentException($"Invalid extra key '{key}'.", nameof(spec));
+            foreach (var (_, value) in spec.Extras)
                 ArgumentNullException.ThrowIfNull(value);
-            }
 
         var argv = new List<string> { "am", "start" };
         if (spec.ForceStop) argv.Add("-S");

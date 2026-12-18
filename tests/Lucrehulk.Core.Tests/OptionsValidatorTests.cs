@@ -94,4 +94,110 @@ public sealed class OptionsValidatorTests
         Assert.Contains(errors, e => e.StartsWith("daemon:check_interval:", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.StartsWith("modes:ddu:return_window:", StringComparison.Ordinal));
     }
+
+    private static IReadOnlyList<string> ValidateKeep(params StateEntry[] keep)
+    {
+        var o = Valid();
+        o.Modes["ddu"].Keep = [.. keep];
+        return OptionsValidator.Validate(o);
+    }
+
+    [Theory]
+    [InlineData("reverse", "modes:ddu:keep:0:ports: State 'reverse' requires Ports.")]
+    [InlineData("forward", "modes:ddu:keep:0:ports: State 'forward' requires Ports.")]
+    [InlineData("foreground", "modes:ddu:keep:0:launch: State 'foreground' requires a Launch.")]
+    [InlineData("setting", "modes:ddu:keep:0:namespace: State 'setting' requires namespace.")]
+    public void Validate_StateMissingRequiredField_NamesKeyPath(string state, string expected) =>
+        Assert.Equal([expected], ValidateKeep(new StateEntry { State = state }));
+
+    [Fact]
+    public void Validate_SettingMissingKeyAndValue_NamesEach()
+    {
+        Assert.Equal(["modes:ddu:keep:0:key: State 'setting' requires key."],
+            ValidateKeep(new StateEntry { State = "setting", Namespace = "system" }));
+        Assert.Equal(["modes:ddu:keep:0:value: State 'setting' requires value."],
+            ValidateKeep(new StateEntry { State = "setting", Namespace = "system", Key = "k" }));
+    }
+
+    [Fact]
+    public void Validate_BadPort_NamesKeyPath() =>
+        Assert.Equal(["modes:ddu:keep:1:ports: Invalid Ports entry 'udp:1' (expected tcp:<port>)."],
+            ValidateKeep(new StateEntry { State = "awake" }, new StateEntry { State = "reverse", Ports = ["tcp:1", "udp:1"] }));
+
+    [Fact]
+    public void Validate_BadSettingNamespaceAndKey_NamesKeyPath()
+    {
+        Assert.Equal(["modes:ddu:keep:0:namespace: Invalid setting namespace 'user' (expected system, secure or global)."],
+            ValidateKeep(new StateEntry { State = "setting", Namespace = "user", Key = "k", Value = "v" }));
+        Assert.Equal(["modes:ddu:keep:0:key: Invalid setting key 'a b'."],
+            ValidateKeep(new StateEntry { State = "setting", Namespace = "global", Key = "a b", Value = "v" }));
+    }
+
+    [Theory]
+    [InlineData(null, null, "A launch spec needs a Component or an Action.")]
+    [InlineData("-n", null, "Invalid component '-n'.")]
+    [InlineData("a b", null, "Invalid component 'a b'.")]
+    [InlineData(null, "-a", "Invalid action '-a'.")]
+    public void Validate_BadLaunch_NamesKeyPath(string? component, string? action, string message) =>
+        Assert.Equal([$"modes:ddu:keep:0:launch: {message}"],
+            ValidateKeep(new StateEntry { State = "foreground", Launch = new LaunchOptions { Component = component, Action = action } }));
+
+    [Fact]
+    public void Validate_BadExtraKey_NamesKeyPath() =>
+        Assert.Equal(["modes:ddu:keep:0:launch: Invalid extra key '-x'."],
+            ValidateKeep(new StateEntry
+            {
+                State = "foreground",
+                Launch = new LaunchOptions { Component = "a.b/.C", Extras = { ["-x"] = "1" } },
+            }));
+
+    [Fact]
+    public void Validate_ValidStates_ReturnNoErrors() => Assert.Empty(ValidateKeep(
+        new StateEntry { State = "awake" },
+        new StateEntry { State = "asleep" },
+        new StateEntry { State = "reverse", Ports = ["tcp:8888"] },
+        new StateEntry { State = "forward", Ports = ["tcp:9"] },
+        new StateEntry { State = "foreground", Launch = new LaunchOptions { Action = "android.intent.action.VIEW", Data = "http://x" } },
+        new StateEntry { State = "setting", Namespace = "secure", Key = "a.b_c", Value = "" }));
+
+    [Theory]
+    [InlineData("", null, null, "action: Action entry has no action, key or launch.")]
+    [InlineData("dance", null, null, "action: Unknown action 'dance'.")]
+    [InlineData("key", null, null, "key: Action 'key' requires a Key.")]
+    [InlineData("key", "home", null, "key: Invalid keycode 'home'.")]
+    [InlineData(null, "KEYCODE_a", null, "key: Invalid keycode 'KEYCODE_a'.")]
+    [InlineData("launch", null, null, "launch: Action 'launch' requires a Launch.")]
+    [InlineData("launch", null, "-n", "launch: Invalid component '-n'.")]
+    public void Validate_BadEndAndNamedAction_NamesKeyPath(string? action, string? key, string? component, string message)
+    {
+        var entry = new ActionEntry
+        {
+            Action = action,
+            Key = key,
+            Launch = component is null ? null : new LaunchOptions { Component = component },
+        };
+
+        var o = Valid();
+        o.Modes["ddu"].End = [entry];
+        o.Modes["ddu"].Actions["next"] = entry;
+
+        Assert.Equal([$"modes:ddu:end:0:{message}", $"modes:ddu:actions:next:{message}"], OptionsValidator.Validate(o));
+    }
+
+    [Fact]
+    public void Validate_ValidEndAndNamedActions_ReturnNoErrors()
+    {
+        var o = Valid();
+        o.Modes["ddu"].End =
+        [
+            new ActionEntry { Action = "wake" },
+            new ActionEntry { Action = "sleep" },
+            new ActionEntry { Key = "KEYCODE_HOME" },
+            new ActionEntry { Launch = new LaunchOptions { Component = "a.b/.C" } },
+        ];
+        o.Modes["ddu"].Actions["k"] = new ActionEntry { Action = "key", Key = "KEYCODE_DPAD_RIGHT" };
+        o.Modes["ddu"].Actions["l"] = new ActionEntry { Action = "launch", Launch = new LaunchOptions { Action = "a.b.C" } };
+
+        Assert.Empty(OptionsValidator.Validate(o));
+    }
 }

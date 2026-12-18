@@ -108,7 +108,19 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         services.AddHostedService(sp => sp.GetRequiredService<DeviceTracker>());
         services.AddHostedService<DaemonStartup>();
 
-        return new DaemonHost(builder.Build(), paths);
+        var host = builder.Build();
+        try
+        {
+            // Builds the states from the configuration now, not in the middle of starting. OptionsValidator rejects
+            // every configuration this refuses, so this is a safety net: it never shows a stack trace.
+            _ = host.Services.GetRequiredService<ModeSupervisor>();
+        }
+        catch (ArgumentException ex)
+        {
+            (host as IDisposable)?.Dispose();
+            throw ConfigurationError($"Invalid configuration: {ex.Message}", ex);
+        }
+        return new DaemonHost(host, paths);
     }
 
     private static DaemonPaths ResolveXdgPaths()
@@ -149,7 +161,7 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         {
             var noun = errors.Count == 1 ? "error" : "errors";
             throw new DaemonStartupException(
-                $"Invalid configuration ({errors.Count} {noun}):" + string.Concat(errors.Select(e => "\n  " + OneLine(e))),
+                $"Invalid configuration ({errors.Count} {noun}):" + string.Concat(errors.Select(e => (errors.Count == 1 ? " " : "\n  ") + OneLine(e))),
                 DaemonExitCodes.Configuration);
         }
         return options;

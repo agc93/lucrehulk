@@ -29,11 +29,8 @@ public sealed class ReverseState : IState
 
 internal static partial class PortRules
 {
-    [System.Text.RegularExpressions.GeneratedRegex(@"^tcp:[0-9]{1,5}\z")]
-    private static partial System.Text.RegularExpressions.Regex EndpointPattern();
-
     public static PortRule[] From(IEnumerable<string> ports) =>
-        [.. ports.Select(p => EndpointPattern().IsMatch(p ?? "")
+        [.. ports.Select(p => Config.EntryRules.IsPort(p)
             ? new PortRule(p!, p!)
-            : throw new ArgumentException($"Invalid Ports entry '{p}' (expected tcp:<port>).", "Ports"))];
+            : throw new ArgumentException(Config.EntryRules.InvalidPort(p), "Ports"))];
 }
