@@ -7,12 +7,21 @@ public static class OptionsValidator
 
     private static readonly HashSet<string> ReturnPolicies = ["none", "run_end_actions"];
 
+    /// <summary>Shortest check interval: anything shorter runs device checks back to back.</summary>
+    public static readonly TimeSpan MinCheckInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>Longest check interval.</summary>
+    public static readonly TimeSpan MaxCheckInterval = TimeSpan.FromDays(1);
+
+    /// <summary>Longest return window; also keeps <c>EndedAt + return_window</c> well inside the date range.</summary>
+    public static readonly TimeSpan MaxReturnWindow = TimeSpan.FromDays(3650);
+
     /// <summary>Returns one message per problem, each containing the configuration key path (colon-separated).</summary>
     public static IReadOnlyList<string> Validate(LucrehulkOptions o)
     {
         var errors = new List<string>();
 
-        CheckDuration(errors, "daemon:check_interval", o.Daemon.CheckInterval);
+        CheckInterval(errors, "daemon:check_interval", o.Daemon.CheckInterval);
 
         var serials = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, device) in o.Devices)
@@ -52,10 +61,13 @@ public static class OptionsValidator
 
             if (mode.CheckInterval is not null)
             {
-                CheckDuration(errors, $"{path}:check_interval", mode.CheckInterval);
+                CheckInterval(errors, $"{path}:check_interval", mode.CheckInterval);
             }
 
-            CheckDuration(errors, $"{path}:return_window", mode.ReturnWindow);
+            if (CheckDuration(errors, $"{path}:return_window", mode.ReturnWindow) is { } window && window > MaxReturnWindow)
+            {
+                errors.Add($"{path}:return_window: '{mode.ReturnWindow}' is too long (at most 3650 days, 87600h)");
+            }
 
             if (!ReturnPolicies.Contains(mode.OnReturnAfterEnd))
             {
@@ -108,11 +120,18 @@ public static class OptionsValidator
         }
     }
 
-    private static void CheckDuration(List<string> errors, string path, string value)
+    private static TimeSpan? CheckDuration(List<string> errors, string path, string value)
     {
-        if (!DurationParser.TryParse(value, out _))
+        if (DurationParser.TryParse(value, out var d)) return d;
+        errors.Add($"{path}: invalid duration '{value}' (expected for example 10s, 5m or 1h)");
+        return null;
+    }
+
+    private static void CheckInterval(List<string> errors, string path, string value)
+    {
+        if (CheckDuration(errors, path, value) is { } d && (d < MinCheckInterval || d > MaxCheckInterval))
         {
-            errors.Add($"{path}: invalid duration '{value}' (expected for example 10s, 5m or 1h)");
+            errors.Add($"{path}: '{value}' is out of range (expected 1s to 24h)");
         }
     }
 }

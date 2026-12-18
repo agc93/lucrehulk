@@ -71,7 +71,7 @@ The configuration is read once at start; restart the daemon after changing it. U
 
 | Key | Default | Meaning |
 |---|---|---|
-| `check_interval` | `10s` | How often each active mode re-checks its online devices. |
+| `check_interval` | `10s` | How often each active mode re-checks its online devices. Between `1s` and `24h`. |
 
 ### `[devices.<name>]`
 
@@ -94,7 +94,7 @@ The name must not contain `:`.
 | `end` | `[]` | Array of actions run on each device when the mode ends, in order. |
 | `actions` | `{}` | Table of named actions, run with `lucrehulk mode action`. Names must not contain `:`. |
 | `on_return_after_end` | `none` | `none` or `run_end_actions`. See [Pending ends](#pending-ends). |
-| `return_window` | `30m` | How long after a mode ends a returning device still gets its end actions. |
+| `return_window` | `30m` | How long after a mode ends a returning device still gets its end actions. At most 3650 days (`87600h`). |
 
 A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 
@@ -125,7 +125,7 @@ On a `foreground` state, `force_stop = true` restarts the app every time the dae
 
 At start the daemon checks, and exits with status 1 and a message naming the key path of every problem if any check fails:
 
-- Durations parse; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`.
+- Durations parse; `check_interval` (global and per mode) is between 1 second and 24 hours; `return_window` is at most 3650 days; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`.
 - Every mode names at least one device, all of which exist, and has at least one `keep` entry with a known `state`. `on_return_after_end` is `none` or `run_end_actions`.
 - `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` (1 to 5 digits).
 - `foreground` has a `launch`; every `launch` (in `keep`, `end` and named actions) has a `component` or an `action`; a component is `package` or `package/Activity` made of letters, digits, `_`, `.` and `$`; an action and every extras key use letters, digits, `_` and `.`; none may start with `-`.

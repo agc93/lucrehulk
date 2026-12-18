@@ -95,6 +95,52 @@ public sealed class OptionsValidatorTests
         Assert.Contains(errors, e => e.StartsWith("modes:ddu:return_window:", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("1s", true)]
+    [InlineData("24h", true)]
+    [InlineData("1440m", true)]
+    [InlineData("0.5s", false)]
+    [InlineData("0.01s", false)]
+    [InlineData("24.01h", false)]
+    [InlineData("100000000h", false)]
+    public void Validate_CheckIntervalMustBeBetweenOneSecondAndOneDay(string value, bool valid)
+    {
+        var global = Valid();
+        global.Daemon.CheckInterval = value;
+        var mode = Valid();
+        mode.Modes["ddu"].CheckInterval = value;
+
+        var globalErrors = OptionsValidator.Validate(global);
+        var modeErrors = OptionsValidator.Validate(mode);
+
+        if (valid)
+        {
+            Assert.Empty(globalErrors);
+            Assert.Empty(modeErrors);
+        }
+        else
+        {
+            Assert.Contains(globalErrors, e => e.StartsWith("daemon:check_interval:", StringComparison.Ordinal) && e.Contains("1s") && e.Contains("24h"));
+            Assert.Contains(modeErrors, e => e.StartsWith("modes:ddu:check_interval:", StringComparison.Ordinal) && e.Contains(value));
+        }
+    }
+
+    [Theory]
+    [InlineData("87600h", true)] // 3650 days
+    [InlineData("1s", true)]
+    [InlineData("87601h", false)]
+    [InlineData("100000000h", false)]
+    public void Validate_ReturnWindowIsAtMostTenYears(string value, bool valid)
+    {
+        var o = Valid();
+        o.Modes["ddu"].ReturnWindow = value;
+
+        var errors = OptionsValidator.Validate(o);
+
+        if (valid) Assert.Empty(errors);
+        else Assert.Contains(errors, e => e.StartsWith("modes:ddu:return_window:", StringComparison.Ordinal) && e.Contains("3650 days"));
+    }
+
     private static IReadOnlyList<string> ValidateKeep(params StateEntry[] keep)
     {
         var o = Valid();

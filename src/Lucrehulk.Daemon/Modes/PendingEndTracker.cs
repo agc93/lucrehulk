@@ -49,6 +49,10 @@ internal sealed class PendingEndTracker(ModePersistence persistence)
         return removed;
     }
 
-    /// <summary>True while the return is within the window: <c>now &lt;= EndedAt + window</c>.</summary>
-    public static bool IsDue(PendingEnd end, TimeSpan window, DateTimeOffset now) => now <= end.EndedAt + window;
+    /// <summary>
+    /// True while the return is within the window: <c>now &lt;= EndedAt + window</c>. Computed as
+    /// <c>now - EndedAt &lt;= window</c>, which cannot overflow, so a window too large to add to a date saturates
+    /// (always due) instead of throwing.
+    /// </summary>
+    public static bool IsDue(PendingEnd end, TimeSpan window, DateTimeOffset now) => now - end.EndedAt <= window;
 }

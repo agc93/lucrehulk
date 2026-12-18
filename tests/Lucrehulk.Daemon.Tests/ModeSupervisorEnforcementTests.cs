@@ -444,6 +444,23 @@ public sealed partial class ModeSupervisorTests
         Assert.Empty(_server.Calls(DashSerial));
     }
 
+    [Fact]
+    public async Task AnUnvalidatedHugeReturnWindowNeitherCrashesResumeNorDropsTheRecord()
+    {
+        OptIn("settings", "100000000h"); // EndedAt + window is past DateTimeOffset.MaxValue
+        _tracker.Set(SideSerial, DeviceConnection.Offline);
+        var now = _time.GetUtcNow();
+        Seed(s => s.PendingEnds.Add(new PendingEnd("settings", SideSerial, now)));
+        var sup = Supervisor();
+
+        await sup.ResumeAsync(Bounded);
+
+        Assert.Single(_store.Load().PendingEnds);
+        await ReconnectAsync(SideSerial);
+        await WaitForAsync(() => _store.Load().PendingEnds.Count == 0);
+        Assert.Equal([Sleep, "shell input keyevent KEYCODE_HOME"], Mutations(SideSerial));
+    }
+
     // ---- Resume -------------------------------------------------------------------------------------------------
 
     [Fact]
