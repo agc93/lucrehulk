@@ -29,7 +29,7 @@ public sealed class ReverseState : IState
 
 internal static partial class PortRules
 {
-    [System.Text.RegularExpressions.GeneratedRegex(@"^tcp:\d{1,5}\z")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"^tcp:[0-9]{1,5}\z")]
     private static partial System.Text.RegularExpressions.Regex EndpointPattern();
 
     public static PortRule[] From(IEnumerable<string> ports) =>

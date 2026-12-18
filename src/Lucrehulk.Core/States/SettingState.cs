@@ -64,6 +64,8 @@ public sealed partial class SettingState : IState
     {
         var record = _saved.Get(_mode, d.Serial, SavedKey);
         if (record is null) return;
+        if (record != UnsetRecord && !record.StartsWith(ValuePrefix, StringComparison.Ordinal))
+            throw new DeviceOperationException($"Unrecognised saved record for '{SavedKey}'; not reverting.");
         await RunAsync(d, record == UnsetRecord
             ? ["settings", "delete", _ns, _key]
             : ["settings", "put", _ns, _key, record[ValuePrefix.Length..]], ct);

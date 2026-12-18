@@ -335,9 +335,21 @@ public sealed class StateTests
     [InlineData("reverse", "8888")]
     [InlineData("forward", "tcp:123456")]
     [InlineData("reverse", "tcp:8888\n")]
+    [InlineData("reverse", "tcp:\u0668\u0668\u0668\u0668")]
     public void PortState_InvalidEndpoint_Throws(string kind, string port)
     {
         var ex = Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = kind, Ports = [port] }));
         Assert.Contains("Ports", ex.Message);
+    }
+
+    [Fact]
+    public async Task Setting_Revert_UnrecognisedRecord_ThrowsAndKeepsRecord()
+    {
+        _saved.Items[(Mode, "SER1", "system/screen_off_timeout")] = "garbage-secret";
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => Create(Setting()).RevertAsync(_device, Ct));
+        Assert.Contains("system/screen_off_timeout", ex.Message);
+        Assert.DoesNotContain("garbage-secret", ex.Message);
+        Assert.Equal("garbage-secret", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+        Assert.Empty(_device.ShellCalls);
     }
 }
