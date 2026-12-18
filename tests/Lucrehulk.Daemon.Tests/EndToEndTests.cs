@@ -526,6 +526,20 @@ public sealed class EndToEndTests : IAsyncLifetime
         AssertNoErrorsLogged();
     }
 
+    [Fact]
+    public async Task ACorruptStateFileIsMovedAsideWithAWarningNamingTheAsideFile()
+    {
+        Directory.CreateDirectory(Paths.StateDir);
+        File.WriteAllText(Path.Combine(Paths.StateDir, "state.json"), "{ not json");
+
+        await StartAsync();
+
+        var aside = Assert.Single(Directory.GetFiles(Paths.StateDir, "state.json.corrupt-*"));
+        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains(aside));
+        Assert.False((await ModeStatus()).Active);
+        AssertNoErrorsLogged();
+    }
+
     private static bool CanRead(string path)
     {
         try

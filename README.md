@@ -142,6 +142,8 @@ At start the daemon checks, and exits with status 1 and a message naming the key
 
 `XDG_RUNTIME_DIR` must be set and absolute; there is no fallback. systemd user sessions set it.
 
+A `state.json` that is not valid JSON or not a valid state is moved aside to `state.json.corrupt-<UTC time>` in the same directory, with a warning in the journal naming that file and the reason, and the daemon starts with no active modes.
+
 ## Command line
 
 ```

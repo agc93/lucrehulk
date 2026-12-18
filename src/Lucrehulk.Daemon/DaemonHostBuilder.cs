@@ -184,7 +184,8 @@ public sealed class DaemonHostBuilder(string[]? args = null)
     {
         try
         {
-            return store.Load(); // unparseable content is moved aside by the store itself
+            // Unparseable or invalid content is moved aside by the store itself; say so, naming the aside file.
+            return store.Load(problem => logger.LogWarning("{Problem} Starting with no active modes.", problem));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

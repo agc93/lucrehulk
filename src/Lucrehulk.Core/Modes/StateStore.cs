@@ -13,21 +13,44 @@ public sealed class StateStore(string stateDir)
     private readonly object _gate = new();
     private string FilePath => Path.Combine(stateDir, FileName);
 
-    public PersistedState Load()
+    public PersistedState Load() => Load(null);
+
+    /// <summary>
+    /// Loads the state; a missing file is an empty state. A file that is not valid JSON, or not a valid state, is
+    /// moved aside to <c>state.json.corrupt-&lt;UTC time&gt;</c> (or left in place if that move fails; the next save
+    /// replaces it) and an empty state is returned. <paramref name="onCorrupt"/> is then called with a one-line
+    /// description naming the file, the reason and where it went, for the caller to log.
+    /// </summary>
+    /// <exception cref="IOException">The file exists but cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file exists but cannot be read.</exception>
+    public PersistedState Load(Action<string>? onCorrupt)
     {
         lock (_gate)
         {
             if (!File.Exists(FilePath)) return new PersistedState();
+            string reason;
             try
             {
                 var state = JsonSerializer.Deserialize<PersistedState>(File.ReadAllBytes(FilePath), Json);
                 if (IsValid(state)) return state!;
+                reason = "it is not a valid state (unknown version or missing entries)";
             }
-            catch (JsonException) { }
+            catch (JsonException ex)
+            {
+                reason = $"it is not valid JSON ({ex.Message})";
+            }
 
-            try { MoveAside(); }
-            catch (IOException) { } // bad file stays in place; the next atomic Save overwrites it
-            catch (UnauthorizedAccessException) { }
+            string outcome;
+            try
+            {
+                outcome = $"moved aside to '{MoveAside()}'";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The bad file stays in place; the next atomic Save overwrites it.
+                outcome = $"it could not be moved aside ({ex.Message}) and is replaced at the next save";
+            }
+            onCorrupt?.Invoke($"The state file '{FilePath}' was ignored because {reason}; {outcome}.");
             return new PersistedState();
         }
     }
@@ -62,11 +85,12 @@ public sealed class StateStore(string stateDir)
         && s.PendingEnds.TrueForAll(p => p is { Mode: not null, Serial: not null })
         && s.SavedSettings.TrueForAll(v => v is { Mode: not null, Serial: not null, Key: not null });
 
-    private void MoveAside()
+    private string MoveAside()
     {
         var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmssfff'Z'");
         var target = Path.Combine(stateDir, $"{FileName}.corrupt-{stamp}");
         for (var i = 1; File.Exists(target); i++) target = Path.Combine(stateDir, $"{FileName}.corrupt-{stamp}-{i}");
         File.Move(FilePath, target);
+        return target;
     }
 }

@@ -146,6 +146,67 @@ public sealed class StateStoreTests : IDisposable
     }
 
     [Fact]
+    public void BadFileReportsWhereItWasMovedAndWhy()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(File_, "not json");
+        var reports = new List<string>();
+
+        new StateStore(_dir).Load(reports.Add);
+
+        var aside = Assert.Single(Directory.GetFiles(_dir));
+        var report = Assert.Single(reports);
+        Assert.Contains(aside, report);
+        Assert.Contains(File_, report);
+        Assert.Contains("not valid JSON", report);
+    }
+
+    [Fact]
+    public void InvalidContentIsReportedAsSuch()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(File_, "{\"Version\":2,\"ActiveModes\":[],\"PendingEnds\":[],\"SavedSettings\":[]}");
+        var reports = new List<string>();
+
+        new StateStore(_dir).Load(reports.Add);
+
+        Assert.Contains("not a valid state", Assert.Single(reports));
+    }
+
+    [Fact]
+    public void AGoodOrMissingFileReportsNothing()
+    {
+        var reports = new List<string>();
+        var store = new StateStore(_dir);
+        store.Load(reports.Add);
+        store.Save(Sample());
+        store.Load(reports.Add);
+        Assert.Empty(reports);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void FailedAsideMoveIsReported()
+    {
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "chmod does not restrict a privileged process");
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(File_, "garbage");
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var reports = new List<string>();
+        try
+        {
+            new StateStore(_dir).Load(reports.Add);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var report = Assert.Single(reports);
+        Assert.Contains("could not be moved aside", report);
+        Assert.Contains(File_, report);
+    }
+
+    [Fact]
     public async Task ConcurrentSavesDoNotCorruptTheFile()
     {
         var store = new StateStore(_dir);
