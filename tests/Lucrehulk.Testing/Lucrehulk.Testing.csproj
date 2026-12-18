@@ -3,4 +3,9 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lucrehulk.Core/Lucrehulk.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Real-device fixtures are shared with Core.Tests; embedded so any test project finds them. -->
+    <EmbeddedResource Include="../Lucrehulk.Core.Tests/Fixtures/*.txt" LogicalName="Fixtures.%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
