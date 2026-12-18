@@ -17,7 +17,7 @@ public sealed record DeviceEvent(string Serial, DeviceEventKind Kind);
 /// (again) Online and its port rules must be (re)applied, and <see cref="DeviceEventKind.Disconnected"/> once a
 /// device has stayed non-Online for the debounce period. Events are delivered sequentially, in order.
 /// </summary>
-public sealed class DeviceTracker : BackgroundService
+public sealed class DeviceTracker : BackgroundService, IDeviceTracker
 {
     private static readonly TimeSpan DefaultDebounce = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan BaseBackoff = TimeSpan.FromSeconds(1);

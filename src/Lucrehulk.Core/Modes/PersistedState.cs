@@ -2,7 +2,12 @@ using Lucrehulk.Core.States;
 
 namespace Lucrehulk.Core.Modes;
 
-public sealed record ActiveMode(string Mode, Lease Lease, DateTimeOffset StartedAt);
+/// <summary>
+/// An active mode. <see cref="ReleasedSerials"/> lists the serials taken out of the mode with <c>--force</c>
+/// (null when none), so a resumed mode does not reclaim them.
+/// </summary>
+public sealed record ActiveMode(string Mode, Lease Lease, DateTimeOffset StartedAt,
+    IReadOnlyList<string>? ReleasedSerials = null);
 
 public sealed record PendingEnd(string Mode, string Serial, DateTimeOffset EndedAt);
 
