@@ -127,7 +127,7 @@ At start the daemon checks, and exits with status 1 and a message naming the key
 
 - Durations parse; `check_interval` (global and per mode) is between 1 second and 24 hours; `return_window` is at most 3650 days; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`.
 - Every mode names at least one device, all of which exist, and has at least one `keep` entry with a known `state`. `on_return_after_end` is `none` or `run_end_actions`.
-- `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` (1 to 5 digits).
+- `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` with a port from 1 to 65535.
 - `foreground` has a `launch`; every `launch` (in `keep`, `end` and named actions) has a `component` or an `action`; a component is `package` or `package/Activity` made of letters, digits, `_`, `.` and `$`; an action and every extras key use letters, digits, `_` and `.`; none may start with `-`.
 - `setting` has `namespace` (`system`, `secure` or `global`), `key` (letters, digits, `_`, `.`) and `value`.
 - Every `end` entry and named action is `wake`, `sleep`, `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.

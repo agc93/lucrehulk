@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Lucrehulk.Core.Ops;
 
@@ -26,9 +27,12 @@ public static partial class EntryRules
     /// <summary>A problem with one field of an entry; <see cref="Field"/> is the configuration key it belongs to.</summary>
     public readonly record struct Problem(string Field, string Message);
 
-    public static bool IsPort(string? port) => PortPattern().IsMatch(port ?? "");
+    /// <summary><c>tcp:&lt;port&gt;</c> with ASCII digits only and a port from 1 to 65535.</summary>
+    public static bool IsPort(string? port) =>
+        port is not null && PortPattern().IsMatch(port) && int.Parse(port.AsSpan(4), CultureInfo.InvariantCulture) is >= 1 and <= 65535;
 
-    public static string InvalidPort(string? port) => $"Invalid Ports entry '{port}' (expected tcp:<port>).";
+    public static string InvalidPort(string? port) =>
+        $"Invalid Ports entry '{port}' (expected tcp:<port> with a port from 1 to 65535).";
 
     public static bool IsKeycode(string keycode) => KeycodePattern().IsMatch(keycode);
 

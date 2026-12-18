@@ -165,9 +165,17 @@ public sealed class OptionsValidatorTests
             ValidateKeep(new StateEntry { State = "setting", Namespace = "system", Key = "k" }));
     }
 
+    [Theory]
+    [InlineData("tcp:0")]
+    [InlineData("tcp:65536")]
+    [InlineData("tcp:99999")]
+    public void Validate_PortOutOfRange_NamesKeyPath(string port) =>
+        Assert.Equal([$"modes:ddu:keep:0:ports: Invalid Ports entry '{port}' (expected tcp:<port> with a port from 1 to 65535)."],
+            ValidateKeep(new StateEntry { State = "forward", Ports = ["tcp:8080", port] }));
+
     [Fact]
     public void Validate_BadPort_NamesKeyPath() =>
-        Assert.Equal(["modes:ddu:keep:1:ports: Invalid Ports entry 'udp:1' (expected tcp:<port>)."],
+        Assert.Equal(["modes:ddu:keep:1:ports: Invalid Ports entry 'udp:1' (expected tcp:<port> with a port from 1 to 65535)."],
             ValidateKeep(new StateEntry { State = "awake" }, new StateEntry { State = "reverse", Ports = ["tcp:1", "udp:1"] }));
 
     [Fact]

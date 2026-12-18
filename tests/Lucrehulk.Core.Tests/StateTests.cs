@@ -374,10 +374,24 @@ public sealed class StateTests
     [InlineData("forward", "tcp:123456")]
     [InlineData("reverse", "tcp:8888\n")]
     [InlineData("reverse", "tcp:\u0668\u0668\u0668\u0668")]
+    [InlineData("reverse", "tcp:0")]
+    [InlineData("forward", "tcp:00000")]
+    [InlineData("forward", "tcp:65536")]
+    [InlineData("reverse", "tcp:99999")]
     public void PortState_InvalidEndpoint_Throws(string kind, string port)
     {
         var ex = Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = kind, Ports = [port] }));
         Assert.Contains("Ports", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("tcp:1")]
+    [InlineData("tcp:65535")]
+    [InlineData("tcp:08888")]
+    public void PortState_PortsAtTheEdgesOfTheRange_AreAccepted(string port)
+    {
+        Assert.True(EntryRules.IsPort(port));
+        Assert.Equal("reverse", Create(new StateEntry { State = "reverse", Ports = [port] }).Kind);
     }
 
     [Fact]
