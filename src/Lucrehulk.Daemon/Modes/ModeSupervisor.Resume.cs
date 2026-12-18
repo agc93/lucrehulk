@@ -113,7 +113,9 @@ public sealed partial class ModeSupervisor
                         }
                     }
                     m.Active = true;
-                    m.Ending = false;
+                    // An expired mode is ending from the moment it is active again: a recheck (from a device event)
+                    // arriving before the stop path takes over must not apply its keep states.
+                    m.Ending = expired;
                     m.Lease = entry.Lease;
                     m.StartedAt = entry.StartedAt;
                     m.Generation = generation;

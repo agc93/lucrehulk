@@ -497,6 +497,27 @@ public sealed partial class ModeSupervisorTests
         Assert.Equal([new PendingEnd("settings", SideSerial, now)], persisted.PendingEnds);
     }
 
+    [Fact]
+    public async Task ARecheckRacingTheResumeOfAnExpiredLeaseAppliesNoKeepStates()
+    {
+        var now = _time.GetUtcNow();
+        Seed(s => s.ActiveModes.Add(new ActiveMode("dash", new Lease(now - TimeSpan.FromMinutes(1)), now - TimeSpan.FromHours(1))));
+        _dash.Wakefulness = FakeWakefulness.Awake;
+        var sup = Supervisor();
+        // A Connected event's recheck lands between resume marking the mode active and the stop path starting.
+        _log.OnLog = message =>
+        {
+            if (!message.Contains("lease expired while the daemon was down", StringComparison.Ordinal)) return;
+            _log.OnLog = null;
+            Assert.True(sup.RecheckAsync(DashSerial, Bounded).Wait(TimeSpan.FromSeconds(10)));
+        };
+
+        await sup.ResumeAsync(Bounded);
+
+        Assert.Equal([Sleep], Mutations(DashSerial));
+        Assert.False(sup.GetStatus("dash")!.Active);
+    }
+
     [Theory]
     [InlineData(5)]
     [InlineData(60 * 24 * 60)] // 60 days: beyond the timer arm cap

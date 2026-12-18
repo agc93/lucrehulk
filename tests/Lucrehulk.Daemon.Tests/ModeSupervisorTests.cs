@@ -705,10 +705,15 @@ public sealed partial class ModeSupervisorTests : IDisposable
 
         public bool IsEnabled(LogLevel logLevel) => true;
 
+        /// <summary>Runs (on the logging thread) after each entry is recorded; lets a test act at a precise point.</summary>
+        public Action<string>? OnLog { get; set; }
+
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            lock (_entries) _entries.Add((logLevel, formatter(state, exception)));
+            var message = formatter(state, exception);
+            lock (_entries) _entries.Add((logLevel, message));
+            OnLog?.Invoke(message);
         }
     }
 
