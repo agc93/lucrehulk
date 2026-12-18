@@ -299,6 +299,144 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal("mode_not_active", (await CodeOf(_s.Dispatcher.RunModeActionAsync("dash", "next", Bounded))).Code);
     }
 
+    // ---- failures, races and disconnects
+
+    [Fact]
+    public async Task NamedActionWithAFailingDeviceIsADeviceError()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Dash.OnShell(a => a.Contains("KEYCODE_DPAD_RIGHT"), new ShellResult(1, "", "boom"));
+
+        var ex = await CodeOf(_s.Dispatcher.RunModeActionAsync("dash", "next", Bounded));
+
+        Assert.Equal("device_error", ex.Code);
+    }
+
+    private static async Task AssertCleanOutcome(Task t)
+    {
+        try
+        {
+            await t;
+        }
+        catch (LucrehulkApiException ex)
+        {
+            Assert.Contains(ex.Code, new[] { "device_in_mode", "unknown_device", "mode_conflict", "mode_not_active", "device_unavailable" });
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentForcedActionsNeverFailUnexpectedly()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+            var a = Task.Run(() => _s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), Bounded), TestContext.Current.CancellationToken);
+            var b = Task.Run(() => _s.Dispatcher.RunActionAsync("dash", Req("wake", force: true), Bounded), TestContext.Current.CancellationToken);
+            await AssertCleanOutcome(a);
+            await AssertCleanOutcome(b);
+
+            Assert.False(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+        }
+    }
+
+    [Fact]
+    public async Task ForceRacingStopNeverFailsUnexpectedly()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+            var force = Task.Run(() => _s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), Bounded), TestContext.Current.CancellationToken);
+            var stop = Task.Run(() => _s.Dispatcher.StopModeAsync("dash", Bounded), TestContext.Current.CancellationToken);
+            await AssertCleanOutcome(force);
+            await AssertCleanOutcome(stop);
+
+            Assert.False(_s.Supervisor.GetStatus("dash")!.Active);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentStartsOfTheSameModeBothSucceed()
+    {
+        var a = Task.Run(() => _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("30s"), Bounded), TestContext.Current.CancellationToken);
+        var b = Task.Run(() => _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("60s"), Bounded), TestContext.Current.CancellationToken);
+
+        await Task.WhenAll(a, b);
+
+        Assert.True(_s.Supervisor.GetStatus("dash")!.Active);
+    }
+
+    [Fact]
+    public async Task RecheckOfADeviceThatFailsIsNotAnInternalError()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Dash.Wakefulness = FakeWakefulness.Dozing;
+        _s.Dash.OnShell(a => a.Contains("KEYCODE_WAKEUP"), new ShellResult(1, "", "boom"));
+
+        await AssertCleanOutcome(_s.Dispatcher.RecheckAsync("dash", Bounded)); // the supervisor records the failure
+        Assert.False(_s.Supervisor.GetStatus("dash")!.Devices["dash"].Satisfied);
+    }
+
+    [Fact]
+    public async Task ClientDisconnectDoesNotCancelAStartInProgress()
+    {
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, Bounded);
+        using var client = new CancellationTokenSource();
+
+        var start = _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), client.Token);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await client.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
+
+        release.SetResult();
+        await blocker;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!(_s.Supervisor.GetStatus("dash") is { Active: true } st && st.Devices["dash"].Satisfied))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the start never completed");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal(FakeWakefulness.Awake, _s.Dash.Wakefulness);
+        Assert.Single(_s.Store.Load().ActiveModes, m => m.Mode == "dash");
+    }
+
+    [Fact]
+    public async Task ClientDisconnectDoesNotCancelAForcedAction()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, Bounded);
+        using var client = new CancellationTokenSource();
+
+        var action = _s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), client.Token);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await client.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => action);
+
+        release.SetResult();
+        await blocker;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (TestStack.Count(_s.Dash, "KEYCODE_SLEEP") == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the forced action never ran");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task FailedForcedActionLeavesTheDeviceReleased()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Dash.OnShell(a => a.Contains("KEYCODE_SLEEP"), new ShellResult(1, "", "boom"));
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), Bounded));
+
+        Assert.Equal("device_error", ex.Code);
+        Assert.False(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _)); // documented: the release is not rolled back
+    }
+
     // ---- recheck
 
     [Fact]

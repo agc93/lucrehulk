@@ -631,7 +631,7 @@ public sealed partial class ModeSupervisorTests
         await blocker;
         await stop;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => action);
+        await Assert.ThrowsAsync<ModeNotActiveException>(() => action);
         Assert.DoesNotContain("shell input keyevent KEYCODE_DPAD_RIGHT", Mutations(DashSerial));
         Assert.Equal([Sleep], Mutations(DashSerial));
     }

@@ -23,6 +23,7 @@ internal sealed class TestStack : IDisposable
     public FakeDevice Dash { get; }
     public FakeDevice Phone { get; }
     public LucrehulkOptions Options { get; } = CreateOptions();
+    public StateStore Store { get; }
     public ModeSupervisor Supervisor { get; }
     public Dispatcher Dispatcher { get; }
 
@@ -35,7 +36,7 @@ internal sealed class TestStack : IDisposable
         Dash.AddKnownComponent("com.example.app/.Main");
         Tracker.Set(DashSerial, DeviceConnection.Online);
         Tracker.Set(PhoneSerial, DeviceConnection.Online);
-        var store = new StateStore(_dir);
+        var store = Store = new StateStore(_dir);
         var ops = new DeviceOps();
         Supervisor = new ModeSupervisor(Options, Fake, Tracker, ops, Queue, store, store.Load(), Time);
         Dispatcher = new Dispatcher(Options, Supervisor, Tracker, Fake, ops, Queue, Time);

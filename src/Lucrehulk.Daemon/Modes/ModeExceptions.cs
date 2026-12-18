@@ -20,3 +20,10 @@ public sealed class ModeConflictException(string mode, string owner)
 
     public string Owner { get; } = owner;
 }
+
+/// <summary>A named action was requested for a mode that is not active (or is ending).</summary>
+public sealed class ModeNotActiveException(string mode, string action)
+    : InvalidOperationException($"Mode '{mode}' is not active; start it before running '{action}'.")
+{
+    public string Mode { get; } = mode;
+}

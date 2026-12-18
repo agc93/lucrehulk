@@ -204,7 +204,7 @@ public sealed partial class ModeSupervisor : IDisposable
         lock (_sync)
         {
             if (!m.Active || m.Ending)
-                throw new InvalidOperationException($"Mode '{mode}' is not active; start it before running '{action}'.");
+                throw new ModeNotActiveException(mode, action);
             runs = [.. m.Devices
                 .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
                 .Select(d => _queue.RunAsync(d.Serial, async t =>

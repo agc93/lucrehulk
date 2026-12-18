@@ -13,9 +13,23 @@ namespace Lucrehulk.Daemon;
 /// and reports every expected failure as a <see cref="LucrehulkApiException"/> with one of the <see cref="ErrorCodes"/>.
 /// Anything else is unexpected and propagates for the transport to turn into a generic internal error.
 /// </summary>
-/// <remarks>Ad-hoc device commands run in the device's <see cref="DeviceQueue"/> lane, like the supervisor's own work.</remarks>
+/// <remarks>
+/// Ad-hoc device commands run in the device's <see cref="DeviceQueue"/> lane, like the supervisor's own work.
+/// <para>
+/// Cancellation. State-changing work (start, stop, named actions, rechecks, and a forced release with its action) runs
+/// under the daemon-lifetime token given to the constructor. The per-call token only bounds how long the caller waits:
+/// a client that disconnects abandons the wait, never a committed start or stop. A plain (non-forced) ad-hoc command
+/// has committed nothing while it is queued, so the per-call token still removes it from the lane.
+/// </para>
+/// <para>
+/// Force. A forced action releases the device from its owning mode and then runs the action. If the action then fails
+/// (or the daemon stops), the device stays released: the release is not rolled back, and the mode's next check no
+/// longer applies to that device.
+/// </para>
+/// </remarks>
 public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervisor, IDeviceTracker tracker,
-    IAdbServer server, DeviceOps ops, DeviceQueue queue, TimeProvider time) : ILucrehulkClient
+    IAdbServer server, DeviceOps ops, DeviceQueue queue, TimeProvider time,
+    CancellationToken lifetime = default) : ILucrehulkClient
 {
     /// <summary>Longest accepted lease. Longer values are far more likely a typo than an intent.</summary>
     public static readonly TimeSpan MaxLease = TimeSpan.FromDays(366);
@@ -39,18 +53,11 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         if (tracker.GetConnection(serial) != DeviceConnection.Online)
             throw Unavailable(device);
 
-        if (owner is not null)
-            await supervisor.ReleaseDeviceAsync(owner, serial, ct).ConfigureAwait(false);
-
+        Task Work(CancellationToken t) => ActAsync(device, serial, owner, run, t);
         try
         {
-            await queue.RunAsync(serial, async t =>
-            {
-                // The connection may have dropped while the work waited in the lane.
-                if (tracker.GetConnection(serial) != DeviceConnection.Online) throw Unavailable(device);
-                await run(server.GetDevice(serial), t).ConfigureAwait(false);
-                return true;
-            }, ct).ConfigureAwait(false);
+            // Without force nothing is committed until the command runs, so the caller's token may drop it from the lane.
+            await (owner is null ? Work(ct) : Committed(Work, ct)).ConfigureAwait(false);
         }
         catch (ArgumentException ex)
         {
@@ -62,6 +69,46 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         }
     }
 
+    private async Task ActAsync(string device, string serial, string? owner,
+        Func<IAdbDevice, CancellationToken, Task> run, CancellationToken ct)
+    {
+        if (owner is not null)
+        {
+            try
+            {
+                await supervisor.ReleaseDeviceAsync(owner, serial, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is UnknownModeException or ModeNotActiveException)
+            {
+                // The mode went away first: the device is free either way.
+            }
+        }
+        await queue.RunAsync(serial, async t =>
+        {
+            // The connection may have dropped while the work waited in the lane.
+            if (tracker.GetConnection(serial) != DeviceConnection.Online) throw Unavailable(device);
+            await run(server.GetDevice(serial), t).ConfigureAwait(false);
+            return true;
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Runs state-changing work under the daemon lifetime; <paramref name="ct"/> only bounds the wait.</summary>
+    private Task Committed(Func<CancellationToken, Task> work, CancellationToken ct)
+    {
+        var task = Task.Run(() => work(lifetime), CancellationToken.None);
+        _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default); // observed even if the caller stopped waiting
+        return task.WaitAsync(ct);
+    }
+
+    private async Task<T> Committed<T>(Func<CancellationToken, Task<T>> work, CancellationToken ct)
+    {
+        var task = Task.Run(() => work(lifetime), CancellationToken.None);
+        _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
+        return await task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<ModeStatus> StartModeAsync(string mode, StartModeRequest request, CancellationToken ct)
     {
         RequireMode(mode);
@@ -69,7 +116,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         var lease = ParseLease(request.Lease);
         try
         {
-            return await supervisor.StartAsync(mode, lease, ct).ConfigureAwait(false);
+            return await Committed(t => supervisor.StartAsync(mode, lease, t), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (Translate(ex) is { } mapped)
         {
@@ -82,7 +129,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         RequireMode(mode);
         try
         {
-            await supervisor.StopAsync(mode, ct).ConfigureAwait(false);
+            await Committed(t => supervisor.StopAsync(mode, t), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (Translate(ex) is { } mapped)
         {
@@ -99,9 +146,9 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
             throw NotActive(mode, action);
         try
         {
-            await supervisor.RunNamedActionAsync(mode, action, ct).ConfigureAwait(false);
+            await Committed(t => supervisor.RunNamedActionAsync(mode, action, t), ct).ConfigureAwait(false);
         }
-        catch (InvalidOperationException ex) when (ex is not AdbDeviceUnavailableException)
+        catch (ModeNotActiveException)
         {
             throw NotActive(mode, action); // stopped between the check and the run
         }
@@ -115,7 +162,14 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
     public async Task RecheckAsync(string device, CancellationToken ct)
     {
         var serial = SerialOf(device);
-        await supervisor.RecheckAsync(serial, ct).ConfigureAwait(false);
+        try
+        {
+            await Committed(t => supervisor.RecheckAsync(serial, t), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Translate(ex) is { } mapped)
+        {
+            throw mapped;
+        }
     }
 
     private IReadOnlyList<DeviceInfo> Devices() =>
@@ -211,6 +265,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
     private static LucrehulkApiException? Translate(Exception ex) => ex switch
     {
         LucrehulkApiException api => api,
+        ModeNotActiveException e => new(ErrorCodes.ModeNotActive, e.Message),
         UnknownModeException e => new(ErrorCodes.UnknownMode, e.Message),
         UnknownActionException e => new(ErrorCodes.UnknownAction, e.Message),
         ModeConflictException e => new(ErrorCodes.ModeConflict, e.Message),

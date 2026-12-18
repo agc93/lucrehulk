@@ -361,7 +361,7 @@ public sealed partial class ModeSupervisorTests : IDisposable
     {
         var sup = Supervisor();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sup.RunNamedActionAsync("teleprompter", "next", Bounded));
+        await Assert.ThrowsAsync<ModeNotActiveException>(() => sup.RunNamedActionAsync("teleprompter", "next", Bounded));
         Assert.Empty(_server.Calls(PhoneSerial));
     }
 

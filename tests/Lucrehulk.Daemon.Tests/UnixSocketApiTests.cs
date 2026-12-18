@@ -277,6 +277,31 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
         Assert.False(r.Headers.Contains("Access-Control-Allow-Origin"));
     }
 
+    [Fact]
+    public async Task ClientDisconnectMidStartStillCompletesTheStartAndIsNotAnError()
+    {
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, TestContext.Current.CancellationToken);
+        using var cts = new CancellationTokenSource();
+
+        var request = _http.PostAsync("v1/modes/dash/start", Body("""{"lease":"infinite"}"""), cts.Token);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+
+        release.SetResult();
+        await blocker;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!(_s.Supervisor.GetStatus("dash") is { Active: true } st && st.Devices["dash"].Satisfied))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the start never completed");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+        Assert.Single(_s.Store.Load().ActiveModes, m => m.Mode == "dash");
+        var after = await _http.GetAsync("v1/devices", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+    }
+
     // ---- socket
 
     [Fact]
@@ -335,12 +360,12 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ListensOnlyOnTheUnixSocket()
+    public void ListensOnlyOnTheUnixSocket()
     {
         var addresses = _api.Addresses;
 
+        Assert.NotEmpty(addresses);
         Assert.All(addresses, a => Assert.StartsWith("http://unix:", a));
-        await Task.CompletedTask;
     }
 
     private sealed class ThrowingServer : IAdbServer
