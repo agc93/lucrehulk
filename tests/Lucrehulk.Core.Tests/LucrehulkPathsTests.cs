@@ -72,7 +72,8 @@ public sealed class LucrehulkPathsTests : IDisposable
     {
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "run/user");
 
-        Assert.Throws<XdgRuntimeDirUnsetException>(() => new LucrehulkPaths().RuntimeDir);
+        var ex = Assert.Throws<XdgRuntimeDirUnsetException>(() => new LucrehulkPaths().RuntimeDir);
+        Assert.Contains("must be set to an absolute path", ex.Message); // not "is not set": it is set, but relative
     }
 
     [Fact]

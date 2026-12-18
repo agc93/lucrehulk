@@ -14,7 +14,9 @@ namespace Lucrehulk.Daemon;
 /// Start:
 /// <list type="number">
 /// <item>Claim the socket: fail with <see cref="DaemonExitCodes.Environment"/> if another daemon answers on it. This
-/// happens before the state file is read or any device is touched.</item>
+/// happens before any device is touched or any mode resumes. The state file has already been read, by
+/// <see cref="DaemonHostBuilder.Build"/>: a second daemon reads it (and moves a corrupt one aside) before it learns
+/// that another daemon is running, but changes nothing else.</item>
 /// <item>Bind the API. Requests are accepted but wait until step 4.</item>
 /// <item>Start the host: the device tracker, then the resume service, which waits (bounded) for the tracker's first
 /// device list and then resumes persisted modes.</item>
@@ -78,7 +80,8 @@ public sealed class DaemonHost : IAsyncDisposable
             var socketPath = Paths.SocketPath;
             try
             {
-                // Fails fast, before the supervisor is built (which reads the state file), if another daemon answers.
+                // Fails fast, before the API binds and before the tracker or resume start, if another daemon answers.
+                // (The state file was already read when the host was built.)
                 UnixSocketApi.PrepareSocketPath(socketPath);
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)

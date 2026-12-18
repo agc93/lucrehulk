@@ -139,7 +139,7 @@ public sealed class StartupErrorTests : IDisposable
         var (exit, stdout, stderr) = await RunDaemonAsync(runtimeDir: null);
 
         Assert.Equal(2, exit);
-        Assert.Equal("lucrehulkd: XDG_RUNTIME_DIR is not set; the lucrehulk daemon socket needs a runtime directory.",
+        Assert.Equal("lucrehulkd: XDG_RUNTIME_DIR must be set to an absolute path; the lucrehulk daemon socket needs a runtime directory.",
             stderr.TrimEnd('\n'));
         Assert.Equal("", stdout);
     }

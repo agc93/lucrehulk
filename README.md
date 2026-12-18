@@ -166,7 +166,7 @@ Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`
 | `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. |
 | `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active; if none of its devices is online the command fails (exit 1) and nothing is sent. |
 
-`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again).
+`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again). A `setting` the mode manages stays applied on the released device: its original value is restored only when the mode is later started and stopped again with that device.
 
 ### Exit codes
 
@@ -174,7 +174,7 @@ Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`
 |---|---|
 | 0 | Success. |
 | 1 | Usage error, a failed command (for example the device is not online, a device command failed) or any other error. |
-| 2 | The daemon is not running, `XDG_RUNTIME_DIR` is not set, or the daemon is not taking requests (it is starting up or stopping). |
+| 2 | The daemon is not running, `XDG_RUNTIME_DIR` is not set to an absolute path, or the daemon is not taking requests (it is starting up or stopping). |
 | 3 | Refused: the device belongs to an active mode (use `--force`), the mode conflicts with another active mode on the same device, or the mode is not active (`mode action`). |
 | 4 | Unknown device, mode or action name. |
 
@@ -234,7 +234,7 @@ See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for wha
 
 **The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths (including a state or action missing a required field, such as `reverse` without `ports`); exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
 
-**`XDG_RUNTIME_DIR is not set`.** The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
+**`XDG_RUNTIME_DIR must be set to an absolute path`.** The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
 
 **A device shows `Unauthorized`.** The phone has not accepted this computer's adb key. Unlock the phone and accept the "Allow USB debugging" prompt. `Offline` means the adb server sees the device but it is not responding; replug it. If a device never comes back until the adb server restarts, restart the server (do not use `adb reconnect`, which can leave the server unable to see the device).
 
