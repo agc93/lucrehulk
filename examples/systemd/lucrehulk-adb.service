@@ -1,0 +1,31 @@
+# OPTIONAL: run the adb server as a user service, so lucrehulkd.service can order itself after it.
+# Skip this file if your adb server is already started some other way (login script, an IDE,
+# `adb start-server`), or if you use adb.start_command in the lucrehulk configuration.
+#
+# Only one of the three should start the adb server; do not combine them.
+#
+# UNTESTED: the distrobox variant below has not been verified. Two things in particular need
+# trying by hand before you rely on this unit:
+#   * `distrobox enter -T` (no TTY) is meant for non-interactive use, but check that it works
+#     under systemd with your distrobox version; try it first from a terminal with stdin
+#     detached:  distrobox enter -T adb -- adb nodaemon server < /dev/null
+#   * the container ("adb" here is the container name) must be able to see your USB devices.
+#
+# Install:
+#   install -Dm644 lucrehulk-adb.service ~/.config/systemd/user/lucrehulk-adb.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now lucrehulk-adb
+[Unit]
+Description=adb server (inside a distrobox container)
+
+[Service]
+# `adb nodaemon server` keeps the server in the foreground, so systemd can supervise it.
+ExecStart=/usr/bin/distrobox enter -T adb -- adb nodaemon server
+Restart=on-failure
+RestartSec=2
+
+# Plain-host variant (adb installed on the host): replace the ExecStart above with
+# ExecStart=/usr/bin/adb nodaemon server
+
+[Install]
+WantedBy=default.target

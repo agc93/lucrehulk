@@ -1,0 +1,100 @@
+# lucrehulk sample configuration.
+#
+# Copy to $XDG_CONFIG_HOME/lucrehulk/config.toml (usually ~/.config/lucrehulk/config.toml).
+# Every *.toml, *.json, *.yaml and *.yml file in that directory is loaded in file-name order
+# (later files win), then LUCREHULK_* environment variables (double underscore between
+# sections, for example LUCREHULK_ADB__PORT=5038).
+#
+# Durations are a positive number plus s, m or h (10s, 5m, 1h).
+
+[adb]
+# The adb server lucrehulk talks to. Both values below are the defaults.
+host = "127.0.0.1"
+port = 5037
+
+# Optional: a command (argv list, no shell) that starts the adb server. The daemon runs it once
+# when the server is not reachable, then waits up to 10 seconds for the server to answer.
+# Leave this out when something else (a systemd unit, a login script) keeps the server running.
+# A command containing "kill-server" is refused. Example for an adb installed in a distrobox
+# container named "adb":
+# start_command = ["distrobox", "enter", "adb", "--", "adb", "start-server"]
+
+[daemon]
+# How often every active mode re-checks its devices (default 10s). A mode can override it.
+check_interval = "10s"
+
+# Devices: a name of your choosing mapped to the USB serial shown by `adb devices`.
+# Names must not contain ':'; serials must be unique.
+[devices.phone-a]
+serial = "ABCDEF123456"
+tags = ["dash"]          # free-form labels; stored but not used for anything yet
+
+[devices.phone-b]
+serial = "0123456789ABCDEF"
+
+# A mode keeps a set of states true on its devices while it is active. Start it with
+#   lucrehulk mode start ddu --lease 2h      (or --infinite)
+# The daemon applies the "keep" states in order, then re-checks them every check_interval and
+# whenever a device reconnects. When the lease runs out (or `mode stop ddu` is run), the "end"
+# actions run and the mode is released.
+#
+# Lease behaviour: starting an active mode again only replaces its lease (the last caller wins);
+# nothing is re-applied. A device belongs to at most one active mode at a time. Ad-hoc commands
+# (wake, sleep, key, launch) on a device in an active mode are refused unless --force is given,
+# which releases that device from the mode first. Active modes and their leases survive a
+# daemon restart.
+[modes.ddu]
+devices = ["phone-a"]
+# check_interval = "5s"            # per-mode override of [daemon] check_interval
+
+# What to do for a device that was unplugged when the mode ended:
+#   "none" (default)       nothing; the device is simply no longer managed
+#   "run_end_actions"      run the mode's end actions when the device comes back, provided it
+#                          returns within return_window of the mode ending (default 30m)
+# on_return_after_end = "run_end_actions"
+# return_window = "30m"
+
+[[modes.ddu.keep]]
+state = "awake"                    # screen on, device awake
+
+[[modes.ddu.keep]]
+state = "reverse"                  # adb reverse tcp:8888 -> tcp:8888, re-added if it goes missing
+ports = ["tcp:8888"]
+
+[[modes.ddu.keep]]
+state = "foreground"               # this component must have focus
+# No force_stop: an app that is already in front is left alone, and a launch only happens when
+# the component is not focused. Add force_stop = true to restart the app on every launch.
+launch = { component = "com.simhub.client/.MainActivity" }
+
+# Other state kinds: "asleep", "forward" (ports, like reverse), and "setting":
+# [[modes.ddu.keep]]
+# state = "setting"
+# namespace = "system"             # system, secure or global
+# key = "screen_off_timeout"
+# value = "2147483647"             # the original value is restored when the mode ends
+
+[[modes.ddu.end]]
+action = "sleep"                   # end actions: wake, sleep, key, launch
+
+# A second mode on another device, with a named action that can be triggered while it is active:
+#   lucrehulk mode action teleprompter next
+[modes.teleprompter]
+devices = ["phone-b"]
+# on_return_after_end = "run_end_actions"
+# return_window = "15m"
+
+[[modes.teleprompter.keep]]
+state = "awake"
+
+[[modes.teleprompter.keep]]
+state = "foreground"
+launch = { component = "com.example.teleprompter/.MainActivity" }
+
+[[modes.teleprompter.end]]
+action = "sleep"
+
+[modes.teleprompter.actions]
+next = { key = "KEYCODE_DPAD_RIGHT" }
+# previous = { key = "KEYCODE_DPAD_LEFT" }
+# open = { action = "launch", launch = { component = "com.example.teleprompter/.MainActivity" } }

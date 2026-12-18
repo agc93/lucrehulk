@@ -1,0 +1,250 @@
+# lucrehulk
+
+lucrehulk keeps Android devices (phones and tablets used as dashboards, teleprompters and similar) in a known state while you need them. You describe *modes* in a configuration file: which devices, which states to hold (screen awake, `adb reverse` rules, a given app in the foreground, a system setting) and what to do when the mode ends. A small user daemon, `lucrehulkd`, talks to the adb server, applies the states, re-checks them on an interval and whenever a device reconnects, and ends the mode when its lease runs out. The `lucrehulk` command-line tool starts and stops modes and sends one-off commands to the daemon over a Unix socket.
+
+Linux only. Licensed under the GNU General Public License v3.0 (see `LICENSE`).
+
+## Requirements
+
+- `adb` and a running adb server that can see your devices (USB debugging enabled and authorised on each device). lucrehulk talks to the adb *server* on `127.0.0.1:5037` by default; it does not start or stop one on its own unless you give it a start command (see [Running the adb server](#running-the-adb-server)).
+- A systemd user session is the intended way to run the daemon, but any way of running `lucrehulkd` with `XDG_RUNTIME_DIR` set works.
+- .NET is not needed to run the published binaries; they are self-contained. To build from source you need the .NET 10 SDK.
+
+## Install
+
+Publish both programs (the profile is built into the projects; see [Building](#building)):
+
+```sh
+dotnet publish src/Lucrehulk.Daemon -c Release -o ~/.local/lib/lucrehulk/daemon
+dotnet publish src/Lucrehulk.Cli -c Release -o ~/.local/lib/lucrehulk/cli
+ln -s ~/.local/lib/lucrehulk/daemon/lucrehulkd ~/.local/bin/lucrehulkd
+ln -s ~/.local/lib/lucrehulk/cli/lucrehulk ~/.local/bin/lucrehulk
+```
+
+The output is a folder of files (the executable plus the runtime and libraries), not a single file, so keep each folder together and link to the executable rather than copying it alone.
+
+## Quick start
+
+1. Find your device serials with `adb devices -l`.
+2. Create `~/.config/lucrehulk/config.toml` from [`examples/config.toml`](examples/config.toml) and edit the serials and modes.
+3. Install the user unit and start the daemon:
+
+   ```sh
+   install -Dm644 examples/systemd/lucrehulkd.service ~/.config/systemd/user/lucrehulkd.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now lucrehulkd
+   journalctl --user -u lucrehulkd -f
+   ```
+
+   If you want systemd to run the adb server as well, also install [`examples/systemd/lucrehulk-adb.service`](examples/systemd/lucrehulk-adb.service) (optional, untested; read its header first).
+4. Try it:
+
+   ```sh
+   lucrehulk devices                       # configured devices and whether they are online
+   lucrehulk mode start ddu --lease 2h     # apply the mode's states, keep them for 2 hours
+   lucrehulk status
+   lucrehulk mode action teleprompter next # run a named action of an active mode
+   lucrehulk mode stop ddu                 # run the end actions now
+   ```
+
+## Configuration
+
+The daemon reads, in this order, with later sources overriding earlier ones:
+
+1. Every `*.toml`, `*.json`, `*.yaml` and `*.yml` file in `$XDG_CONFIG_HOME/lucrehulk/` (default `~/.config/lucrehulk/`), in file-name order.
+2. Environment variables starting with `LUCREHULK_`, with `__` between sections: `LUCREHULK_ADB__PORT=5038`, `LUCREHULK_DAEMON__CHECK_INTERVAL=30s`.
+
+The configuration is read once at start; restart the daemon after changing it. Unknown keys are ignored. A malformed file or an invalid value makes the daemon exit with status 1 and a message naming the file or key path. Keys are `snake_case`; durations are a positive number followed by `s`, `m` or `h` (`10s`, `1.5m`, `2h`).
+
+[`examples/config.toml`](examples/config.toml) is a complete, commented example in TOML; the same structure works in JSON and YAML.
+
+### `[adb]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | `127.0.0.1` | Host of the adb server. |
+| `port` | `5037` | Port of the adb server. |
+| `start_command` | unset | Argv list (no shell) run to start the adb server when it is not reachable. See below. |
+
+### `[daemon]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `check_interval` | `10s` | How often each active mode re-checks its online devices. |
+
+### `[devices.<name>]`
+
+The name is what you type on the command line. It must not contain `:`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `serial` | required | The device's adb serial. Must be unique across devices. Devices are always identified by serial, never by adb transport id. |
+| `tags` | `[]` | Free-form labels. Accepted but not used for anything. |
+
+### `[modes.<name>]`
+
+The name must not contain `:`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `devices` | required | List of device names; at least one, each must exist under `[devices]`. |
+| `check_interval` | `[daemon]` value | Per-mode override of the check interval. |
+| `keep` | required | Array of states to hold, applied in order; at least one. |
+| `end` | `[]` | Array of actions run on each device when the mode ends, in order. |
+| `actions` | `{}` | Table of named actions, run with `lucrehulk mode action`. Names must not contain `:`. |
+| `on_return_after_end` | `none` | `none` or `run_end_actions`. See [Pending ends](#pending-ends). |
+| `return_window` | `30m` | How long after a mode ends a returning device still gets its end actions. |
+
+A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
+
+| `state` | Extra keys | Held when |
+|---|---|---|
+| `awake` | | The device is awake (not asleep, dozing or dreaming). Applied with `KEYCODE_WAKEUP`. |
+| `asleep` | | The device is asleep. Applied with `KEYCODE_SLEEP`. |
+| `reverse` | `ports` (required, list of `tcp:<port>`) | Each `adb reverse tcp:<port> tcp:<port>` rule exists. |
+| `forward` | `ports` (required, list of `tcp:<port>`) | Each `adb forward tcp:<port> tcp:<port>` rule exists. |
+| `foreground` | `launch` (required) | The focused component equals `launch.component`. When it is not, the launch is run. A launch without `component` cannot be checked, so it is run on every check. |
+| `setting` | `namespace` (`system`, `secure` or `global`), `key`, `value` (all required) | `settings get <namespace> <key>` equals `value`. The original value is saved and restored when the mode ends; a key that was unset is deleted again. |
+
+An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
+
+A `launch` table has:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `component` | unset | `package/.Activity` or `package/package.Activity`. |
+| `action` | unset | An intent action. |
+| `data` | unset | An intent data URI. |
+| `extras` | `{}` | String extras, `{ key = "value" }`. |
+| `force_stop` | `false` | Force-stop the app before launching it. |
+
+### What is validated
+
+At start the daemon checks: durations parse; every device has a unique, non-empty `serial`; device, mode and action names contain no `:`; every mode names at least one device and all exist; every mode has at least one `keep` entry with a known `state`; `on_return_after_end` is `none` or `run_end_actions`. The per-state requirements (`ports`, `launch`, `namespace`/`key`/`value`, and the `ports` format) are not part of this validation: a mode that breaks one stops the daemon at start with exit code 3 and a stack trace naming the problem (for example `State 'reverse' requires Ports.`). Check the journal if the daemon exits with 3.
+
+### Files and directories
+
+| What | Where |
+|---|---|
+| Configuration | `$XDG_CONFIG_HOME/lucrehulk/` (default `~/.config/lucrehulk/`) |
+| Persisted state (`state.json`: active modes, leases, saved settings, pending ends) | `$XDG_STATE_HOME/lucrehulk/` (default `~/.local/state/lucrehulk/`) |
+| Socket | `$XDG_RUNTIME_DIR/lucrehulk/lucrehulk.sock` (directory mode 0700) |
+
+`XDG_RUNTIME_DIR` must be set and absolute; there is no fallback. systemd user sessions set it.
+
+## Command line
+
+```
+lucrehulk <command> [options]
+```
+
+Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`): keep retrying for that long while the daemon socket does not accept connections, useful right after login. Without it the command fails at once.
+
+| Command | Does |
+|---|---|
+| `devices` | Lists configured devices: name, serial, connection (`Offline`, `Unauthorized`, `Online`) and the mode that owns each. |
+| `status` | The device table and a table of every mode with its state, lease expiry, per-device connection, whether the states are satisfied and the last error. |
+| `wake <device>` | Wakes the device. |
+| `sleep <device>` | Puts the device to sleep. |
+| `key <device> <keycode>` | Sends an Android key code, for example `KEYCODE_HOME`. |
+| `launch <device>` | Launches an app or intent. Options: `--component <COMPONENT>`, `--action <ACTION>`, `--data <URI>`, `--extra <KEY=VALUE>` (repeatable), `--force-stop`. |
+| `recheck <device>` | Asks the daemon to check the device's mode states now and re-apply what is missing. Does nothing for a device that is not in an active mode. |
+| `mode start <mode>` | Starts a mode. Requires exactly one of `--lease <duration>` or `--infinite`. A lease is at most 366 days. |
+| `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. |
+| `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active. |
+
+`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again).
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | Usage error, a failed command (for example the device is not online, a device command failed) or any other error. |
+| 2 | The daemon is not running, `XDG_RUNTIME_DIR` is not set, or the daemon is not taking requests (it is starting up or stopping). |
+| 3 | Refused: the device belongs to an active mode (use `--force`), the mode conflicts with another active mode on the same device, or the mode is not active (`mode action`). |
+| 4 | Unknown device, mode or action name. |
+
+### Daemon exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Stopped cleanly (including on SIGTERM). |
+| 1 | Configuration error: unreadable or malformed file, wrong value type, or invalid options (the key paths are listed). |
+| 2 | Environment error: `XDG_RUNTIME_DIR` unset, empty or relative; another `lucrehulkd` is running; the socket is unusable. |
+| 3 | Unexpected error. |
+
+Expected failures print `lucrehulkd: <message>` on standard error, without a stack trace.
+
+## How the daemon behaves
+
+**Modes and ownership.** A device belongs to at most one active mode. Starting a mode whose devices are owned by another active mode is refused (exit 3). Starting a mode applies its `keep` states to each online device, in order, stopping at the first state that does not hold afterwards; the reason is shown as the device's last error in `status`.
+
+**Leases.** `mode start` takes a lease (`--lease 2h`) or `--infinite`. Starting a mode that is already active only replaces its lease; the last caller wins and nothing is applied again. When a finite lease expires the mode ends as if stopped. Active modes and their leases are written to `state.json` and survive daemon restarts.
+
+**Enforcement.** While a mode is active the daemon re-checks each online device every `check_interval`, and straight away when a device reconnects, re-applying anything that is missing. `lucrehulk recheck <device>` triggers the same check on demand. The daemon follows the adb server's device list continuously, so a device that is unplugged is marked unsatisfied and picked up again when it returns; the mode and its lease carry on meanwhile. A device is counted as gone only after it has been missing for a few seconds, which hides brief re-enumeration.
+
+**Ending.** Ending a mode (stop or lease expiry) runs the `end` actions in order on each online device, then restores any `setting` states. A failing step is recorded and the rest still run. `reverse` and `forward` rules are not removed when a mode ends.
+
+**Pending ends.** A device that is unplugged when its mode ends cannot run the end actions. With `on_return_after_end = "run_end_actions"` the daemon remembers this, and if the device returns within `return_window` it runs the mode's end actions (only those) on it. A device that returns after the window, or that has meanwhile joined another active mode, has the record dropped without anything being run. With the default `none` such a device is simply left as it is. Pending ends are persisted too.
+
+**Resume.** On start the daemon waits up to 10 seconds for the adb server's first device list, then resumes the persisted modes: a mode whose lease has expired while the daemon was down is ended (end actions on devices that are online), the others carry on with their remaining lease and are re-checked immediately. A persisted mode that is no longer in the configuration is dropped with a warning. If the adb server is not up yet the daemon logs a warning and keeps trying in the background.
+
+**Reconnecting to adb.** If the adb server goes away the daemon retries with a growing delay (1 second up to 30 seconds) and runs `adb.start_command` if one is configured. `adb reverse` and `adb forward` rules do not survive an adb server restart or a replug of the device; the daemon notices the missing rules on the next check or reconnect and applies them again.
+
+**Stopping.** Stopping the daemon (SIGTERM, `systemctl --user stop`) does not end active modes, so the next start resumes them.
+
+## Running the adb server
+
+lucrehulk needs an adb server; there are three ways to provide one. Use one of them.
+
+1. **External (default).** Something else keeps the server running: `adb start-server` in a login script, another tool that starts adb, or a service you wrote. With no `start_command`, the daemon only connects to `adb.host`:`adb.port` and keeps retrying.
+2. **A systemd user unit.** [`examples/systemd/lucrehulk-adb.service`](examples/systemd/lucrehulk-adb.service) runs `adb nodaemon server` (optionally inside a distrobox container) and `lucrehulkd.service` is ordered after it. This recipe is optional and untested; its header lists what to verify first.
+3. **`adb.start_command`.** The daemon runs the given argv itself when the server is unreachable, then waits up to 10 seconds for it to answer. For an adb in a distrobox container named `adb`:
+
+   ```toml
+   [adb]
+   start_command = ["distrobox", "enter", "adb", "--", "adb", "start-server"]
+   ```
+
+   Any command containing `kill-server` is refused. The daemon never kills or restarts a running server. There is no mode in which lucrehulk manages the adb binary itself.
+
+See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for what lucrehulk's own adb client does and why it is not built on a third-party library.
+
+## Troubleshooting
+
+**`The lucrehulk daemon is not running` (exit 2).** Start it with `systemctl --user start lucrehulkd` and look at `journalctl --user -u lucrehulkd`. Right after login, add `--wait 10s` to the command.
+
+**The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths; exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
+
+**`XDG_RUNTIME_DIR is not set`.** The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
+
+**A device shows `Unauthorized`.** The phone has not accepted this computer's adb key. Unlock the phone and accept the "Allow USB debugging" prompt. `Offline` means the adb server sees the device but it is not responding; replug it. If a device never comes back until the adb server restarts, restart the server (do not use `adb reconnect`, which can leave the server unable to see the device).
+
+**A device does not appear at all.** `adb devices -l` must list it with the same serial as in the configuration. The daemon talks to `adb.host`:`adb.port`; check that is the server you are using.
+
+**`reverse` rules disappear.** An adb server restart or a replug removes them. This is expected; the daemon puts them back on its next check or when the device reconnects, so a rule can be missing for up to `check_interval` after a replug. Run `lucrehulk recheck <device>` to do it immediately.
+
+**A command is refused with "use --force".** The device is in an active mode. Stop the mode, or pass `--force` knowing it releases the device from the mode.
+
+## Building
+
+```sh
+dotnet build Lucrehulk.slnx
+dotnet test --solution Lucrehulk.slnx
+```
+
+`dotnet publish src/Lucrehulk.Daemon -c Release` and `dotnet publish src/Lucrehulk.Cli -c Release` produce self-contained, ReadyToRun, `linux-x64` output. This is set in the two project files and applies only while publishing; there is no trimming and no Native AOT. The output folder is `src/<project>/bin/Release/net10.0/linux-x64/publish/` unless you pass `-o`.
+
+Published sizes (Release, ReadyToRun, self-contained): `lucrehulk` about 88 MB and `lucrehulkd` about 108 MB per folder, most of it the .NET runtime (the daemon also carries ASP.NET Core).
+
+Startup time of `lucrehulk --help` from the published build, wall time over 10 runs on the development machine: minimum 118 ms, median 121 ms, maximum 133 ms.
+
+## Optional: udev rule
+
+[`examples/udev/99-lucrehulk.rules`](examples/udev/99-lucrehulk.rules) shows how to run `lucrehulk recheck` when a device is plugged or unplugged, as an alternative to waiting for `check_interval`. It is untested, runs as root outside your session and needs care to reach your socket; polling is the default and enough for most setups.
+
+## More
+
+- [`examples/`](examples/): sample configuration, systemd units, udev rule.
+- [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md): the adb server protocol client.

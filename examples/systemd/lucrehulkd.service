@@ -1,0 +1,31 @@
+# User unit for the lucrehulk daemon.
+#
+# Install:
+#   install -Dm755 lucrehulkd/* -t ~/.local/bin   # or copy the whole published folder, see below
+#   install -Dm644 lucrehulkd.service ~/.config/systemd/user/lucrehulkd.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now lucrehulkd
+#
+# The published output is a folder, not a single file: copy all of it and keep the files together,
+# for example to ~/.local/lib/lucrehulk/ and symlink ~/.local/bin/lucrehulkd to
+# ~/.local/lib/lucrehulk/lucrehulkd. Adjust ExecStart if you install elsewhere.
+#
+# The Wants=/After= lines refer to the optional lucrehulk-adb.service. If that unit is not
+# installed they do nothing.
+[Unit]
+Description=lucrehulk daemon (keeps Android devices in their configured modes)
+Wants=lucrehulk-adb.service
+After=lucrehulk-adb.service
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/lucrehulkd
+Restart=on-failure
+RestartSec=2
+
+# Exit code 1 means the configuration is invalid and 2 means the environment is wrong (no
+# XDG_RUNTIME_DIR, another daemon running). Restarting cannot fix either, so do not retry.
+RestartPreventExitStatus=1 2
+
+[Install]
+WantedBy=default.target

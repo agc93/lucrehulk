@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Lucrehulk.Daemon.Tests;
 
-// Enforcement, reconnect, pending ends and resume (Task 12). Shares the fixture in ModeSupervisorTests.cs.
+// Enforcement, reconnect, pending ends and resume. Shares the fixture in ModeSupervisorTests.cs.
 public sealed partial class ModeSupervisorTests
 {
     private const string HomeComponent = "com.ss.squarehome2/com.ss.squarehome2.MainActivity";
