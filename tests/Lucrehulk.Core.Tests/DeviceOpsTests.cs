@@ -252,4 +252,31 @@ public sealed class DeviceOpsTests
         var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentAsync(_device, Ct));
         Assert.Contains("boom", ex.Message);
     }
+
+    [Fact]
+    public async Task GetWakefulness_Exit1WithStderr_Throws()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys power"), new ShellResult(1, "", "Can't find service: power\n"));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetWakefulnessAsync(_device, Ct));
+        Assert.Contains("Can't find service: power", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetFocusedComponent_Exit1WithStderr_Throws()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(1, "", "Can't find service: window\n"));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Contains("Can't find service: window", ex.Message);
+    }
+
+    [Fact]
+    public async Task Checks_Exit0WithStderrNoise_StillParse()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys power"),
+            new ShellResult(0, "  mWakefulness=Awake\n", "noise"));
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"),
+            new ShellResult(0, "  mCurrentFocus=Window{abc u0 pkg/.Act}\n", "noise"));
+        Assert.Equal(Wakefulness.Awake, await _ops.GetWakefulnessAsync(_device, Ct));
+        Assert.Equal("pkg/.Act", await _ops.GetFocusedComponentAsync(_device, Ct));
+    }
 }

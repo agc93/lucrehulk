@@ -96,11 +96,12 @@ public sealed partial class DeviceOps
         return m is { Success: true } ? m.Groups["c"].Value : null;
     }
 
-    // "dumpsys ... | grep ..." exits 0 on a match and 1 when grep finds nothing (a legitimate Unknown/no-focus);
-    // anything above 1 means dumpsys or the shell itself failed.
+    // The pipeline's exit status is grep's (no pipefail), so a failing dumpsys (e.g. "Can't find service") also
+    // exits 1, the same as a genuine grep no-match. A genuine no-match has empty stderr, so: exit 0 is parsed,
+    // exit 1 with empty stderr is a legitimate Unknown/no-focus, and exit > 1 or a non-zero exit with stderr output is a failure.
     private static void ThrowIfCheckFailed(ShellResult r, string what)
     {
-        if (r.ExitCode > 1)
+        if (r.ExitCode > 1 || (r.ExitCode != 0 && r.StdErr.Trim().Length > 0))
             throw new DeviceOperationException($"{what} failed (exit {r.ExitCode}): {Output(r)}");
     }
 
