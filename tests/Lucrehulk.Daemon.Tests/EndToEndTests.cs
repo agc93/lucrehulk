@@ -540,6 +540,24 @@ public sealed class EndToEndTests : IAsyncLifetime
         AssertNoErrorsLogged();
     }
 
+    [Fact]
+    public async Task CommandLineArgumentsNeverAddAListenerBesideTheSocket()
+    {
+        var builder = new DaemonHostBuilder(
+            ["--urls=http://127.0.0.1:0", "--http_ports=0", "--Kestrel:Endpoints:Tcp:Url=http://127.0.0.1:0"])
+        {
+            Paths = Paths,
+            AdbServerFactory = _ => _server,
+            TimeProvider = _time,
+            ConfigureLogging = l => l.AddProvider(_logs),
+        };
+
+        var host = await StartAsync(builder);
+
+        var address = Assert.Single(host.ApiAddresses);
+        Assert.StartsWith("http://unix:", address);
+    }
+
     private static bool CanRead(string path)
     {
         try

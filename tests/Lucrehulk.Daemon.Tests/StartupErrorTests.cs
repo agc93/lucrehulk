@@ -69,6 +69,32 @@ public sealed class StartupErrorTests : IDisposable
     }
 
     [Fact]
+    public async Task CommandLineArgumentsOverrideTheConfiguration()
+    {
+        WriteConfig("config.toml", "[adb]\nport = 5039\n[daemon]\ncheck_interval = \"20s\"\n");
+        var builder = new DaemonHostBuilder(["--adb:port=5038", "--daemon:check_interval", "30s"])
+        {
+            Paths = Paths,
+            ConfigOverrides = [new("daemon:check_interval", "40s")], // explicit overrides still win
+        };
+
+        await using var host = builder.Build();
+
+        var options = (Lucrehulk.Core.Config.LucrehulkOptions)host.Services.GetService(typeof(Lucrehulk.Core.Config.LucrehulkOptions))!;
+        Assert.Equal(5038, options.Adb.Port);
+        Assert.Equal("40s", options.Daemon.CheckInterval);
+    }
+
+    [Fact]
+    public void AnInvalidCommandLineValueIsAConfigurationError()
+    {
+        var ex = BuildFails(new DaemonHostBuilder(["--daemon:check_interval=0.01s"]) { Paths = Paths });
+
+        Assert.Equal(DaemonExitCodes.Configuration, ex.ExitCode);
+        Assert.Contains("daemon:check_interval", ex.Message);
+    }
+
+    [Fact]
     public void AValueOfTheWrongTypeIsAConfigurationErrorNamingTheKey()
     {
         WriteConfig("config.toml", "[adb]\nport = \"abc\"\n");

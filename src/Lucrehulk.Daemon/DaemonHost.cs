@@ -51,6 +51,9 @@ public sealed class DaemonHost : IAsyncDisposable
 
     public IServiceProvider Services => _host.Services;
 
+    /// <summary>The addresses the API listens on once started (only its Unix socket); empty before.</summary>
+    public IReadOnlyCollection<string> ApiAddresses => _api?.Addresses ?? [];
+
     private IHostApplicationLifetime Lifetime => _host.Services.GetRequiredService<IHostApplicationLifetime>();
 
     /// <summary>Starts the daemon and returns once persisted modes are resumed and the API serves requests.</summary>

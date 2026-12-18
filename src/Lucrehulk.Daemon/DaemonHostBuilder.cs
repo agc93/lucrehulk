@@ -6,6 +6,7 @@ using Lucrehulk.Core.Config;
 using Lucrehulk.Core.Modes;
 using Lucrehulk.Core.Ops;
 using Lucrehulk.Daemon.Modes;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -30,7 +31,10 @@ public sealed class DaemonHostBuilder(string[]? args = null)
     /// <summary>Where configuration, state and the socket live. Default: the XDG locations (<see cref="LucrehulkPaths"/>).</summary>
     public DaemonPaths? Paths { get; set; }
 
-    /// <summary>Configuration entries (colon-separated keys) layered over the files and <c>LUCREHULK_</c> variables.</summary>
+    /// <summary>
+    /// Configuration entries (colon-separated keys) layered over the files, the <c>LUCREHULK_</c> variables and the
+    /// command-line arguments.
+    /// </summary>
     public IEnumerable<KeyValuePair<string, string?>>? ConfigOverrides { get; set; }
 
     /// <summary>Creates the adb server client from the configured <see cref="AdbOptions"/>. Default: <see cref="AdbServerClient"/>.</summary>
@@ -60,14 +64,16 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         if (InitialDeviceListTimeout < TimeSpan.Zero)
             throw new InvalidOperationException($"{nameof(InitialDeviceListTimeout)} must not be negative.");
         var paths = Paths ?? ResolveXdgPaths();
-        var options = LoadOptions(paths.ConfigDir, ConfigOverrides);
+        // Command-line arguments (--adb:port=5038) override the files and environment; explicit overrides win last.
+        var layered = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase); // later entries win
+        foreach (var (key, value) in CommandLineEntries(args).Concat(ConfigOverrides ?? [])) layered[key] = value;
+        var options = LoadOptions(paths.ConfigDir, layered);
         var time = TimeProvider ?? System.TimeProvider.System;
         var adbFactory = AdbServerFactory ?? (o => new AdbServerClient(o));
         var runner = ProcessRunner ?? new ProcessRunner(time);
 
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
         {
-            Args = args,
             ApplicationName = "lucrehulkd",
             ContentRootPath = AppContext.BaseDirectory,
         });
@@ -121,6 +127,24 @@ public sealed class DaemonHostBuilder(string[]? args = null)
             throw ConfigurationError($"Invalid configuration: {ex.Message}", ex);
         }
         return new DaemonHost(host, paths);
+    }
+
+    /// <summary>
+    /// The command-line arguments as configuration entries (<c>--key=value</c>, <c>--key value</c> or <c>/key value</c>,
+    /// colon-separated keys). They configure only the lucrehulk options: the API's web server reads no configuration,
+    /// so arguments such as <c>--urls</c> or <c>--Kestrel:Endpoints:...</c> never add a listener.
+    /// </summary>
+    private static IEnumerable<KeyValuePair<string, string?>> CommandLineEntries(string[]? args)
+    {
+        if (args is not { Length: > 0 }) return [];
+        try
+        {
+            return [.. new ConfigurationBuilder().AddCommandLine(args).Build().AsEnumerable().Where(e => e.Value is not null)];
+        }
+        catch (FormatException ex)
+        {
+            throw ConfigurationError($"Invalid command-line arguments: {ex.Message}", ex);
+        }
     }
 
     private static DaemonPaths ResolveXdgPaths()

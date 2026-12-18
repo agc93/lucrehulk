@@ -54,6 +54,7 @@ The daemon reads, in this order, with later sources overriding earlier ones:
 
 1. Every `*.toml`, `*.json`, `*.yaml` and `*.yml` file in `$XDG_CONFIG_HOME/lucrehulk/` (default `~/.config/lucrehulk/`), in file-name order.
 2. Environment variables starting with `LUCREHULK_`, with `__` between sections: `LUCREHULK_ADB__PORT=5038`, `LUCREHULK_DAEMON__CHECK_INTERVAL=30s`.
+3. Command-line arguments of `lucrehulkd`, with `:` between sections: `lucrehulkd --adb:port=5038 --daemon:check_interval=30s` (in the systemd unit, append them to `ExecStart`). They only set lucrehulk options; web-server settings such as `--urls` are ignored.
 
 The configuration is read once at start; restart the daemon after changing it. Unknown keys are ignored. A malformed file or an invalid value makes the daemon exit with status 1 and a message naming the file or key path. Keys are `snake_case`; durations are a positive number followed by `s`, `m` or `h` (`10s`, `1.5m`, `2h`).
 
