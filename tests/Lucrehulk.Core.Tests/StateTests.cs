@@ -136,6 +136,44 @@ public sealed class StateTests
     }
 
     [Fact]
+    public async Task Foreground_LockScreenFocus_DoesNotLaunch()
+    {
+        _device.AddKnownComponent("pkg/pkg.Main");
+        _device.FocusedComponent = "NotificationShade"; // the keyguard (real fixture)
+        var s = Create(Foreground("pkg/pkg.Main")); // with force_stop
+
+        Assert.False(await s.CheckAsync(_device, Ct));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => s.ApplyAsync(_device, Ct));
+
+        Assert.Contains("locked", ex.Message);
+        Assert.Contains("notification shade", ex.Message);
+        Assert.DoesNotContain(_device.ShellCalls, c => c is ["am", ..]);
+        Assert.Empty(_device.ForceStopped);
+        Assert.Equal("NotificationShade", _device.FocusedComponent);
+    }
+
+    [Fact]
+    public async Task Foreground_ActionOnly_LockScreenFocus_DoesNotLaunch()
+    {
+        _device.FocusedComponent = "NotificationShade";
+        var s = Create(new StateEntry { State = "foreground", Launch = new LaunchOptions { Action = "android.settings.SETTINGS" } });
+
+        await Assert.ThrowsAsync<DeviceOperationException>(() => s.ApplyAsync(_device, Ct));
+
+        Assert.DoesNotContain(_device.ShellCalls, c => c is ["am", ..]);
+    }
+
+    [Theory]
+    [InlineData("NotificationShade", true)]
+    [InlineData("StatusBar", true)]
+    [InlineData("Keyguard", true)]
+    [InlineData("com.ss.squarehome2/com.ss.squarehome2.MainActivity", false)]
+    [InlineData("com.android.dreams.basic/android.service.dreams.DreamActivity", false)]
+    [InlineData(null, false)]
+    public void IsLockScreenFocus_RecognisesKeyguardWindows(string? focus, bool locked) =>
+        Assert.Equal(locked, DeviceOps.IsLockScreenFocus(focus));
+
+    [Fact]
     public async Task Foreground_MapsDataAndExtras()
     {
         _device.AddKnownComponent("pkg/.Main");

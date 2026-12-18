@@ -70,9 +70,21 @@ public sealed partial class ModeSupervisor
             error = $"apply failed: {ex.Message}";
         }
 
-        if (error is not null)
+        string? previous;
+        lock (_sync)
+        {
+            previous = d.LastError;
+            d.Satisfied = error is null;
+            d.LastError = error;
+        }
+        // A lasting failure (a locked device, an app that will not start) recurs at every check: warn when it first
+        // appears or changes, and only at Debug while it repeats; say once when the device is back to satisfied.
+        if (error is not null && error != previous)
             _logger?.LogWarning("mode {Mode}: device {Device} ({Serial}) not satisfied: {Error}", m.Name, d.Name, d.Serial, error);
-        Record(d, satisfied: error is null, error);
+        else if (error is not null)
+            _logger?.LogDebug("mode {Mode}: device {Device} ({Serial}) still not satisfied: {Error}", m.Name, d.Name, d.Serial, error);
+        else if (previous is not null)
+            _logger?.LogInformation("mode {Mode}: device {Device} ({Serial}) is satisfied again", m.Name, d.Name, d.Serial);
     }
 
     // Runs inside the device's queue lane. Stops at the first state that fails: later states may depend on it.

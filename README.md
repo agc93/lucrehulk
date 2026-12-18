@@ -7,6 +7,7 @@ Linux only. Licensed under the GNU General Public License v3.0 (see `LICENSE`).
 ## Requirements
 
 - `adb` and a running adb server that can see your devices (USB debugging enabled and authorised on each device). lucrehulk talks to the adb *server* on `127.0.0.1:5037` by default; it does not start or stop one on its own unless you give it a start command (see [Running the adb server](#running-the-adb-server)).
+- Devices that a mode keeps an app on must not show a lock screen: set the screen lock to "None" (a "Swipe" lock still shows a lock screen), or use Smart Lock or an equivalent that keeps the device unlocked while it is in use. While the lock screen (or the pulled-down notification shade) has focus, an app cannot be brought to the front, so a `foreground` state cannot hold; the daemon then does not launch anything and shows "the device is locked or the notification shade has focus" as the device's last error until it is unlocked.
 - A systemd user session is the intended way to run the daemon, but any way of running `lucrehulkd` with `XDG_RUNTIME_DIR` set works.
 - .NET is not needed to run the published binaries; they are self-contained. To build from source you need the .NET 10 SDK.
 
@@ -117,6 +118,8 @@ A `launch` table has:
 | `data` | unset | An intent data URI. |
 | `extras` | `{}` | String extras, `{ key = "value" }`. |
 | `force_stop` | `false` | Force-stop the app before launching it. |
+
+On a `foreground` state, `force_stop = true` restarts the app every time the daemon finds it not in front, that is whenever anything else (another app, a dialog, a notification activity) has taken focus at a check. Leave it off unless the app really needs a clean start.
 
 ### What is validated
 
@@ -233,6 +236,8 @@ See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for wha
 **A device does not appear at all.** `adb devices -l` must list it with the same serial as in the configuration. The daemon talks to `adb.host`:`adb.port`; check that is the server you are using.
 
 **`reverse` rules disappear.** An adb server restart or a replug removes them. This is expected; the daemon puts them back on its next check or when the device reconnects, so a rule can be missing for up to `check_interval` after a replug. Run `lucrehulk recheck <device>` to do it immediately.
+
+**A device's last error is "the device is locked or the notification shade has focus".** The lock screen (or the notification shade) is in front, so the mode's app cannot be shown and the daemon does not try to launch it. Unlock the device, close the shade, or remove the lock screen (screen lock "None", or Smart Lock) on devices dedicated to a mode. The error clears at the next check once the app is in front; it is logged as a warning once, not at every check.
 
 **A command is refused with "use --force".** The device is in an active mode. Stop the mode, or pass `--force` knowing it releases the device from the mode.
 

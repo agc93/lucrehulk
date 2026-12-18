@@ -19,7 +19,21 @@ public sealed class ForegroundState(DeviceOps ops, LaunchSpec spec) : IState
         return focused is not null && Normalize(focused) == Normalize(spec.Component);
     }
 
-    public Task ApplyAsync(IAdbDevice d, CancellationToken ct) => ops.LaunchAsync(d, spec, ct);
+    /// <summary>
+    /// Launches the spec, unless the lock screen (or the notification shade) has focus: an app started behind the
+    /// keyguard never gets focus, so launching would only repeat at every check (and with <c>force_stop</c> restart the
+    /// app each time). That case throws a <see cref="DeviceOperationException"/> naming the cause instead.
+    /// </summary>
+    public async Task ApplyAsync(IAdbDevice d, CancellationToken ct)
+    {
+        if (DeviceOps.IsLockScreenFocus(await ops.GetFocusedComponentAsync(d, ct)))
+            throw new DeviceOperationException(LockedMessage);
+        await ops.LaunchAsync(d, spec, ct);
+    }
+
+    /// <summary>The error recorded while the keyguard or notification shade has focus.</summary>
+    public const string LockedMessage =
+        "the device is locked or the notification shade has focus; unlock it or remove the lock screen";
 
     public Task RevertAsync(IAdbDevice d, CancellationToken ct) => Task.CompletedTask;
 

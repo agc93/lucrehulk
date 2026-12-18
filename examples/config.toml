@@ -65,7 +65,10 @@ ports = ["tcp:8888"]
 [[modes.ddu.keep]]
 state = "foreground"               # this component must have focus
 # No force_stop: an app that is already in front is left alone, and a launch only happens when
-# the component is not focused. Add force_stop = true to restart the app on every launch.
+# the component is not focused. force_stop = true would restart the app on every launch, which
+# here means whenever anything else has taken focus at a check, so leave it off unless needed.
+# The device must not show a lock screen (use screen lock "None" or Smart Lock): while the lock
+# screen has focus the daemon cannot bring the app to the front and reports the device as locked.
 launch = { component = "com.simhub.client/.MainActivity" }
 
 # Other state kinds: "asleep", "forward" (ports, like reverse), and "setting":

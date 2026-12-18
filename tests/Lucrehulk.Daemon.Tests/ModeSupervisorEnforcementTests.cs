@@ -634,6 +634,63 @@ public sealed partial class ModeSupervisorTests
         Assert.Empty(Mutations(DashSerial));
     }
 
+    // ---- Locked devices and repeated failures --------------------------------------------------------------------
+
+    private async Task TickAsync()
+    {
+        var before = Count(DashSerial, "dumpsys power");
+        _time.Advance(Interval);
+        await WaitForAsync(() => Count(DashSerial, "dumpsys power") > before);
+        await SettleAsync(); // the tick finishes and re-arms
+    }
+
+    private int Logged(LogLevel level, string fragment) =>
+        _log.Entries.Count(e => e.Level == level && e.Message.Contains(fragment, StringComparison.Ordinal));
+
+    [Fact]
+    public async Task ALockedDeviceIsNeitherRelaunchedNorForceStoppedAndIsReportedOnce()
+    {
+        _options.Modes["dash"].Keep[2].Launch!.ForceStop = true;
+        _dash.FocusedComponent = "NotificationShade"; // PIN lock screen
+        var sup = Supervisor();
+
+        var status = await sup.StartAsync("dash", Lease.Infinite, Bounded);
+
+        Assert.False(status.Devices["dash"].Satisfied);
+        Assert.Contains("locked", status.Devices["dash"].LastError);
+        for (var i = 0; i < 3; i++) await TickAsync();
+        Assert.DoesNotContain(Mutations(DashSerial), c => c.StartsWith("shell am", StringComparison.Ordinal));
+        Assert.Empty(_dash.ForceStopped);
+        Assert.Contains("locked", sup.GetStatus("dash")!.Devices["dash"].LastError);
+        Assert.Equal(1, Logged(LogLevel.Warning, "locked"));
+        Assert.Equal(3, Logged(LogLevel.Debug, "locked"));
+
+        // Unlocked, and the app comes to the front: the error clears and the recovery is logged once.
+        _dash.FocusedComponent = AppComponent;
+        await TickAsync();
+        var d = sup.GetStatus("dash")!.Devices["dash"];
+        Assert.True(d.Satisfied);
+        Assert.Null(d.LastError);
+        await TickAsync();
+        Assert.Equal(1, Logged(LogLevel.Information, "satisfied again"));
+        Assert.Equal(1, Logged(LogLevel.Warning, "locked"));
+    }
+
+    [Fact]
+    public async Task AChangedFailureIsWarnedAgain()
+    {
+        _dash.FocusedComponent = "NotificationShade";
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        _dash.OnShell(a => a.Contains("KEYCODE_WAKEUP"), new ShellResult(0, "", "")); // wake now has no effect
+        _dash.Wakefulness = FakeWakefulness.Dozing;
+
+        await TickAsync();
+
+        Assert.Equal(1, Logged(LogLevel.Warning, "locked"));
+        Assert.Equal(1, Logged(LogLevel.Warning, "state 'awake' did not hold"));
+    }
+
     // ---- Hung device commands -----------------------------------------------------------------------------------
 
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(60);
