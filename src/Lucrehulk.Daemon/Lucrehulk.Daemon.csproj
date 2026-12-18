@@ -8,4 +8,9 @@
     <ProjectReference Include="../Lucrehulk.Core/Lucrehulk.Core.csproj" />
     <ProjectReference Include="../Lucrehulk.Adb/Lucrehulk.Adb.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+    <PackageReference Include="Polly.Core" Version="8.9.1" />
+  </ItemGroup>
 </Project>
