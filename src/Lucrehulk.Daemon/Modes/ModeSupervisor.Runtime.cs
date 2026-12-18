@@ -15,7 +15,7 @@ public sealed partial class ModeSupervisor
     }
 
     private sealed class ModeRuntime(string name, ModeOptions options, IReadOnlyList<IState> states,
-        IReadOnlyList<(string Name, string Serial)> configured)
+        IReadOnlyList<(string Name, string Serial)> configured, TimeSpan checkInterval)
     {
         public string Name { get; } = name;
         public ModeOptions Options { get; } = options;
@@ -23,8 +23,24 @@ public sealed partial class ModeSupervisor
         public IReadOnlyList<(string Name, string Serial)> Configured { get; } = configured;
         public SemaphoreSlim Lock { get; } = new(1, 1);
 
+        /// <summary>The mode's <c>check_interval</c>, else the daemon's.</summary>
+        public TimeSpan CheckInterval { get; } = checkInterval;
+
+        /// <summary><c>on_return_after_end = "run_end_actions"</c>: owe end actions to devices away at the end.</summary>
+        public bool RunsEndActionsOnReturn { get; } = options.OnReturnAfterEnd == "run_end_actions";
+
+        public TimeSpan ReturnWindow { get; } = DurationParser.Parse(options.ReturnWindow);
+
         // Guarded by the supervisor's _sync.
         public bool Active;
+
+        /// <summary>
+        /// Set (under _sync, before any end step is queued) while a stop is ending the mode's devices. Nothing new may
+        /// be queued for the mode once it is set, and re-checks that reach a device after it do nothing.
+        /// </summary>
+        public bool Ending;
+
+        public EnforcementTimer? Enforcer;
         public Lease? Lease;
         public DateTimeOffset StartedAt;
         public long Generation;

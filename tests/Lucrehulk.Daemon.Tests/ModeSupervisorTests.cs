@@ -4,11 +4,12 @@ using Lucrehulk.Core.Modes;
 using Lucrehulk.Core.Ops;
 using Lucrehulk.Daemon.Modes;
 using Lucrehulk.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Lucrehulk.Daemon.Tests;
 
-public sealed class ModeSupervisorTests : IDisposable
+public sealed partial class ModeSupervisorTests : IDisposable
 {
     private const string DashSerial = "DASH1";
     private const string PhoneSerial = "PHONE1";
@@ -25,8 +26,10 @@ public sealed class ModeSupervisorTests : IDisposable
     private readonly FakeDevice _dash;
     private readonly FakeDevice _phone;
     private readonly FakeDevice _side;
+    private readonly ListLogger _log = new();
     private StateStore _store = null!;
     private PersistedState _state = null!;
+    private DeviceQueue _queue = null!;
     private ModeSupervisor? _supervisor;
 
     public ModeSupervisorTests()
@@ -73,6 +76,7 @@ public sealed class ModeSupervisorTests : IDisposable
                     new StateEntry { State = "foreground", Launch = new LaunchOptions { Component = AppComponent } },
                 ],
                 End = [new ActionEntry { Action = "sleep" }],
+                Actions = { ["next"] = new ActionEntry { Key = "KEYCODE_DPAD_RIGHT" } },
             },
             ["teleprompter"] = new ModeOptions
             {
@@ -94,6 +98,7 @@ public sealed class ModeSupervisorTests : IDisposable
                     new StateEntry { State = "foreground", Launch = new LaunchOptions { Component = AppComponent } },
                     new StateEntry { State = "reverse", Ports = ["tcp:8888"] },
                 ],
+                Actions = { ["next"] = new ActionEntry { Key = "KEYCODE_DPAD_RIGHT" } },
             },
             ["settings"] = new ModeOptions
             {
@@ -117,8 +122,9 @@ public sealed class ModeSupervisorTests : IDisposable
     {
         _store = new StateStore(_dir);
         _state = _store.Load();
-        return _supervisor = new ModeSupervisor(_options, _server, _tracker, new DeviceOps(), new DeviceQueue(),
-            _store, _state, time ?? _clock);
+        _queue = new DeviceQueue();
+        return _supervisor = new ModeSupervisor(_options, _server, _tracker, new DeviceOps(), _queue,
+            _store, _state, time ?? _clock, _log);
     }
 
     private static CancellationToken Bounded => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
@@ -214,6 +220,7 @@ public sealed class ModeSupervisorTests : IDisposable
     [Fact]
     public async Task LeaseExpiryEndsTheModeExactlyLikeStop()
     {
+        _options.Modes["dash"].CheckInterval = "1h"; // keep enforcement reads out of the compared call sequences
         var stopped = Supervisor();
         await stopped.StartAsync("dash", Lease.Infinite, Bounded);
         var startCalls = _server.Calls(DashSerial).Count;
@@ -550,7 +557,7 @@ public sealed class ModeSupervisorTests : IDisposable
         await Task.Delay(20, TestContext.Current.CancellationToken);
         Assert.True(sup.GetStatus("dash")!.Active);
         Assert.Equal(0, SleepCount(DashSerial));
-        Assert.True(_clock.TimersCreated >= 2); // the capped timer fired early and re-armed
+        Assert.True(_clock.TimersCreated >= 3); // lease + enforcement timers, and the capped lease timer re-armed
 
         _time.Advance(TimeSpan.FromSeconds(1));
         await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
@@ -653,8 +660,18 @@ public sealed class ModeSupervisorTests : IDisposable
     private sealed class FakeTracker : IDeviceTracker
     {
         private readonly Dictionary<string, DeviceConnection> _connections = [];
+        private readonly List<Func<DeviceEvent, Task>> _handlers = [];
 
-        public event Func<DeviceEvent, Task>? Changed { add { } remove { } }
+        public event Func<DeviceEvent, Task>? Changed
+        {
+            add { lock (_handlers) _handlers.Add(value!); }
+            remove { lock (_handlers) _handlers.Remove(value!); }
+        }
+
+        public int HandlerCount
+        {
+            get { lock (_handlers) return _handlers.Count; }
+        }
 
         public void Set(string serial, DeviceConnection c)
         {
@@ -664,6 +681,34 @@ public sealed class ModeSupervisorTests : IDisposable
         public DeviceConnection GetConnection(string serial)
         {
             lock (_connections) return _connections.GetValueOrDefault(serial, DeviceConnection.Offline);
+        }
+
+        /// <summary>Delivers an event to every handler in turn, as <see cref="DeviceTracker"/> does.</summary>
+        public async Task RaiseAsync(string serial, DeviceEventKind kind)
+        {
+            List<Func<DeviceEvent, Task>> handlers;
+            lock (_handlers) handlers = [.. _handlers];
+            foreach (var h in handlers) await h(new DeviceEvent(serial, kind));
+        }
+    }
+
+    private sealed class ListLogger : ILogger<ModeSupervisor>
+    {
+        private readonly List<(LogLevel Level, string Message)> _entries = [];
+
+        public IReadOnlyList<(LogLevel Level, string Message)> Entries
+        {
+            get { lock (_entries) return [.. _entries]; }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries) _entries.Add((logLevel, formatter(state, exception)));
         }
     }
 
@@ -682,9 +727,13 @@ public sealed class ModeSupervisorTests : IDisposable
             lock (_calls) _calls.Clear();
         }
 
-        private void Record(string serial, string call)
+        /// <summary>Awaited before each call is passed on (after it is recorded); lets a test hold a call.</summary>
+        public Func<string, string, Task>? Gate { get; set; }
+
+        private Task Record(string serial, string call)
         {
             lock (_calls) _calls.Add((serial, call));
+            return Gate?.Invoke(serial, call) ?? Task.CompletedTask;
         }
 
         public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
@@ -698,34 +747,34 @@ public sealed class ModeSupervisorTests : IDisposable
         {
             public string Serial => d.Serial;
 
-            public Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct)
+            public async Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct)
             {
-                owner.Record(Serial, "shell " + string.Join(' ', argv));
-                return d.ShellAsync(argv, ct);
+                await owner.Record(Serial, "shell " + string.Join(' ', argv));
+                return await d.ShellAsync(argv, ct);
             }
 
-            public Task<IReadOnlyList<PortRule>> ListReversesAsync(CancellationToken ct)
+            public async Task<IReadOnlyList<PortRule>> ListReversesAsync(CancellationToken ct)
             {
-                owner.Record(Serial, "reverse-list");
-                return d.ListReversesAsync(ct);
+                await owner.Record(Serial, "reverse-list");
+                return await d.ListReversesAsync(ct);
             }
 
-            public Task AddReverseAsync(PortRule rule, CancellationToken ct)
+            public async Task AddReverseAsync(PortRule rule, CancellationToken ct)
             {
-                owner.Record(Serial, $"reverse-add {rule.Device} {rule.Host}");
-                return d.AddReverseAsync(rule, ct);
+                await owner.Record(Serial, $"reverse-add {rule.Device} {rule.Host}");
+                await d.AddReverseAsync(rule, ct);
             }
 
-            public Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct)
+            public async Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct)
             {
-                owner.Record(Serial, "forward-list");
-                return d.ListForwardsAsync(ct);
+                await owner.Record(Serial, "forward-list");
+                return await d.ListForwardsAsync(ct);
             }
 
-            public Task AddForwardAsync(PortRule rule, CancellationToken ct)
+            public async Task AddForwardAsync(PortRule rule, CancellationToken ct)
             {
-                owner.Record(Serial, $"forward-add {rule.Device} {rule.Host}");
-                return d.AddForwardAsync(rule, ct);
+                await owner.Record(Serial, $"forward-add {rule.Device} {rule.Host}");
+                await d.AddForwardAsync(rule, ct);
             }
         }
     }

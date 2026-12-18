@@ -10,7 +10,8 @@ using Microsoft.Extensions.Logging;
 namespace Lucrehulk.Daemon.Modes;
 
 /// <summary>
-/// Owns which devices belong to which active mode: starts modes (applying their <c>keep</c> states), ends them
+/// Owns which devices belong to which active mode: starts modes (applying their <c>keep</c> states), keeps those states
+/// enforced while active (interval checks and device returns), ends them
 /// (end actions, then setting reverts), and holds their leases.
 /// </summary>
 /// <remarks>
@@ -25,9 +26,21 @@ namespace Lucrehulk.Daemon.Modes;
 /// atomically under it, so two modes can never both claim one device. Setting states record their originals
 /// through it too.</item>
 /// </list>
+/// Ending. A stop marks the mode <c>Ending</c> under the bookkeeping lock before it queues any end step. Work for the
+/// mode that does not take the mode lock (named actions, re-checks from the interval timer or device events) either
+/// is queued under that lock while the mode is not ending, and so runs before the end steps in each device's FIFO lane,
+/// or checks again once in the lane and does nothing. Nothing of a mode therefore reaches a device after its end
+/// actions have started.
+/// <para>
 /// Cancellation. The caller's token covers waiting for the mode lock. Once a start or stop has committed its
 /// bookkeeping it runs to completion (bounded only by the supervisor's lifetime), so a dropped client never leaves
 /// a mode half-started or half-ended.
+/// </para>
+/// <para>
+/// Files: leases in <c>ModeSupervisor.Leases.cs</c>; enforcement, <see cref="RecheckAsync"/> and device events in
+/// <c>ModeSupervisor.Enforcement.cs</c>; end actions owed to returning devices in <c>ModeSupervisor.PendingEnds.cs</c>;
+/// startup in <c>ModeSupervisor.Resume.cs</c>.
+/// </para>
 /// </remarks>
 public sealed partial class ModeSupervisor : IDisposable
 {
@@ -36,12 +49,16 @@ public sealed partial class ModeSupervisor : IDisposable
     private readonly DeviceOps _ops;
     private readonly DeviceQueue _queue;
     private readonly ModePersistence _persistence;
+    private readonly PendingEndTracker _pendingEnds;
+    private readonly RecheckCoalescer _rechecks;
     private readonly TimeProvider _time;
     private readonly ILogger<ModeSupervisor>? _logger;
     private readonly object _sync = new();
     private readonly Dictionary<string, ModeRuntime> _modes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
+    private bool _subscribed; // guarded by _sync
+    private readonly Func<DeviceEvent, Task> _onDeviceEvent;
 
     // Guarded by _sync. Generations are never reused, so a timer from an abandoned arm can never match a later one.
     private long _generations;
@@ -56,8 +73,13 @@ public sealed partial class ModeSupervisor : IDisposable
         _ops = ops;
         _queue = queue;
         _persistence = new ModePersistence(state, store);
+        _pendingEnds = new PendingEndTracker(_persistence);
+        _rechecks = new RecheckCoalescer(RecheckCoreAsync);
         _time = time;
         _logger = logger;
+        _onDeviceEvent = OnDeviceEventAsync;
+
+        var globalInterval = DurationParser.Parse(options.Daemon.CheckInterval);
 
         var saved = new LockedSavedSettings(_sync, new PersistedSavedSettings(state, () => store.Save(state)));
         foreach (var (name, mode) in options.Modes)
@@ -68,7 +90,8 @@ public sealed partial class ModeSupervisor : IDisposable
                     : throw new InvalidOperationException($"Mode '{name}' names unknown device '{d}'.")))
                 .ToList();
             var states = mode.Keep.Select(e => StateFactory.Create(name, e, ops, saved)).ToList();
-            var runtime = new ModeRuntime(name, mode, states, configured);
+            var interval = mode.CheckInterval is { } own ? DurationParser.Parse(own) : globalInterval;
+            var runtime = new ModeRuntime(name, mode, states, configured, interval);
             runtime.Devices = Fresh(runtime);
             _modes[name] = runtime;
         }
@@ -112,23 +135,32 @@ public sealed partial class ModeSupervisor : IDisposable
 
                 var generation = ++_generations;
                 var timer = CreateLeaseTimer(m, lease, generation); // a failure here leaves nothing changed
+                EnforcementTimer? enforcer = null;
+                List<PendingEnd> cleared = [];
                 var startedAt = _time.GetUtcNow();
                 try
                 {
-                    _persistence.Upsert(new ActiveMode(m.Name, lease, startedAt));
+                    enforcer = CreateEnforcer(m);
+                    // Starting the mode again supersedes end actions still owed to its devices from an earlier end.
+                    cleared = _pendingEnds.RemoveFor(m.Name, m.Configured.Select(c => c.Serial));
+                    _persistence.Upsert(new ActiveMode(m.Name, lease, startedAt)); // saves the cleared records too
                 }
                 catch
                 {
+                    _pendingEnds.Restore(cleared);
                     timer?.Dispose();
+                    enforcer?.Dispose();
                     throw;
                 }
                 m.Active = true;
+                m.Ending = false;
                 m.Lease = lease;
                 m.StartedAt = startedAt;
                 m.Generation = generation;
                 m.Devices = Fresh(m);
                 m.Released = [];
                 ReplaceTimer(m, timer);
+                ReplaceEnforcer(m, enforcer);
                 devices = [.. m.Devices];
             }
 
@@ -164,24 +196,36 @@ public sealed partial class ModeSupervisor : IDisposable
         if (!m.Options.Actions.TryGetValue(action, out var entry))
             throw new UnknownActionException(mode, action);
 
-        List<DeviceRuntime> devices;
+        // Named actions do not take the mode lock: they change no mode state and must not wait behind a slow start.
+        // They are queued under _sync instead. A stop sets Ending under _sync before it queues its end actions, so an
+        // action queued here runs before those end actions in every device's lane, and one arriving later is refused.
+        // Queueing only enqueues: the work yields before touching the device, so no device I/O runs under _sync.
+        List<Task<bool>> runs;
         lock (_sync)
         {
-            if (!m.Active)
+            if (!m.Active || m.Ending)
                 throw new InvalidOperationException($"Mode '{mode}' is not active; start it before running '{action}'.");
-            devices = [.. m.Devices];
+            runs = [.. m.Devices
+                .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
+                .Select(d => _queue.RunAsync(d.Serial, async t =>
+                {
+                    await Task.Yield();
+                    await ModeActions.RunAsync(_ops, _server.GetDevice(d.Serial), entry, t).ConfigureAwait(false);
+                    return true;
+                }, ct))];
         }
 
-        // Named actions do not take the mode lock: they change no mode state and must not wait behind a slow start.
-        // Device order is still kept by the per-serial queue.
-        var runs = devices
-            .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
-            .Select(d => _queue.RunAsync(d.Serial, async t =>
-            {
-                await ModeActions.RunAsync(_ops, _server.GetDevice(d.Serial), entry, t).ConfigureAwait(false);
-                return true;
-            }, ct));
-        await Task.WhenAll(runs).ConfigureAwait(false);
+        var all = Task.WhenAll(runs);
+        try
+        {
+            await all.ConfigureAwait(false);
+        }
+        catch when (all.Exception is { InnerExceptions.Count: > 1 } failures)
+        {
+            // More than one device failed: report every failure, not only the first.
+            throw new AggregateException($"Named action '{action}' of mode '{mode}' failed on {failures.InnerExceptions.Count} devices.",
+                failures.InnerExceptions);
+        }
     }
 
     public async Task ReleaseDeviceAsync(string mode, string serial, CancellationToken ct)
@@ -235,7 +279,10 @@ public sealed partial class ModeSupervisor : IDisposable
             {
                 m.Timer?.Dispose();
                 m.Timer = null;
+                ReplaceEnforcer(m, null);
             }
+            if (_subscribed) _tracker.Changed -= _onDeviceEvent;
+            _subscribed = false;
         }
         _shutdown.Cancel();
     }
@@ -254,14 +301,19 @@ public sealed partial class ModeSupervisor : IDisposable
         {
             if (!m.Active || (expectedGeneration is { } g && g != m.Generation)) return;
             ObjectDisposedException.ThrowIf(_disposed, this);
+            // From here nothing new is queued for the mode, and no further enforcement tick starts.
+            m.Ending = true;
+            ReplaceEnforcer(m, null);
             devices = [.. m.Devices];
         }
 
-        await Task.WhenAll(devices.Select(d => EndDeviceAsync(m, d, _shutdown.Token))).ConfigureAwait(false);
+        var endedAt = _time.GetUtcNow();
+        await Task.WhenAll(devices.Select(d => EndDeviceAsync(m, d, endedAt, _shutdown.Token))).ConfigureAwait(false);
 
         lock (_sync)
         {
             m.Active = false;
+            m.Ending = false;
             m.Lease = null;
             m.Generation = ++_generations;
             ReplaceTimer(m, null);
@@ -277,136 +329,16 @@ public sealed partial class ModeSupervisor : IDisposable
         _logger?.LogInformation("mode {Mode} ended", m.Name);
     }
 
-    /// <summary>
-    /// Applies the mode's <c>keep</c> states, in list order, to one device through its queue lane, and records the
-    /// outcome on <paramref name="d"/>. A device that is not Online is left untouched and unsatisfied. Works for a
-    /// single device (e.g. on reconnect); the caller holds the mode lock.
-    /// </summary>
-    private async Task ApplyToDeviceAsync(ModeRuntime m, DeviceRuntime d, CancellationToken ct)
+    // Caller holds _sync. For housekeeping saves whose failure must not stop the caller.
+    private void TrySaveLocked()
     {
-        if (_tracker.GetConnection(d.Serial) != DeviceConnection.Online)
-        {
-            Record(d, satisfied: false, error: null);
-            return;
-        }
-
-        string? error;
         try
         {
-            error = await _queue.RunAsync(d.Serial, t => ApplyStatesAsync(m, d.Serial, t), ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
+            _persistence.Save();
         }
         catch (Exception ex)
         {
-            error = $"apply failed: {ex.Message}";
-        }
-
-        if (error is not null)
-            _logger?.LogWarning("mode {Mode}: device {Device} ({Serial}) not satisfied: {Error}", m.Name, d.Name, d.Serial, error);
-        Record(d, satisfied: error is null, error);
-    }
-
-    // Runs inside the device's queue lane. Stops at the first state that fails: later states may depend on it.
-    private async Task<string?> ApplyStatesAsync(ModeRuntime m, string serial, CancellationToken ct)
-    {
-        var device = _server.GetDevice(serial);
-        foreach (var state in m.States)
-        {
-            try
-            {
-                if (await state.CheckAsync(device, ct).ConfigureAwait(false)) continue;
-                await state.ApplyAsync(device, ct).ConfigureAwait(false);
-                if (!await state.CheckAsync(device, ct).ConfigureAwait(false))
-                    return $"state '{state.Kind}' did not hold after apply";
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                return $"state '{state.Kind}' failed: {ex.Message}";
-            }
-        }
-        return null;
-    }
-
-    // End actions in order, then reverts in keep order. A failing step is recorded and the rest still run.
-    private async Task EndDeviceAsync(ModeRuntime m, DeviceRuntime d, CancellationToken ct)
-    {
-        if (_tracker.GetConnection(d.Serial) != DeviceConnection.Online)
-        {
-            Record(d, satisfied: false, error: null);
-            return;
-        }
-
-        List<string> errors;
-        try
-        {
-            errors = await _queue.RunAsync(d.Serial, t => EndStepsAsync(m, d.Serial, t), ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            errors = [$"end failed: {ex.Message}"];
-        }
-
-        var error = errors.Count == 0 ? null : string.Join("; ", errors);
-        if (error is not null)
-            _logger?.LogWarning("mode {Mode}: ending device {Device} ({Serial}): {Error}", m.Name, d.Name, d.Serial, error);
-        Record(d, satisfied: false, error);
-    }
-
-    private async Task<List<string>> EndStepsAsync(ModeRuntime m, string serial, CancellationToken ct)
-    {
-        var errors = new List<string>();
-        var device = _server.GetDevice(serial);
-        foreach (var action in m.Options.End)
-        {
-            try
-            {
-                await ModeActions.RunAsync(_ops, device, action, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                errors.Add($"end action '{ModeActions.Describe(action)}' failed: {ex.Message}");
-            }
-        }
-
-        foreach (var state in m.States)
-        {
-            try
-            {
-                await state.RevertAsync(device, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                errors.Add($"revert of state '{state.Kind}' failed: {ex.Message}");
-            }
-        }
-        return errors;
-    }
-
-    private void Record(DeviceRuntime d, bool satisfied, string? error)
-    {
-        lock (_sync)
-        {
-            d.Satisfied = satisfied;
-            d.LastError = error;
+            _logger?.LogError(ex, "saving the daemon state failed");
         }
     }
 
@@ -424,6 +356,26 @@ public sealed partial class ModeSupervisor : IDisposable
         mode = null;
         return false;
     }
+
+    // Caller holds _sync. The active, not ending mode that has this serial as a member, if any.
+    private bool TryGetLiveMemberLocked(string serial, [NotNullWhen(true)] out ModeRuntime? mode,
+        [NotNullWhen(true)] out DeviceRuntime? device)
+    {
+        foreach (var m in _modes.Values)
+        {
+            if (!m.Active || m.Ending) continue;
+            device = m.Devices.Find(d => d.Serial == serial);
+            if (device is null) continue;
+            mode = m;
+            return true;
+        }
+        mode = null;
+        device = null;
+        return false;
+    }
+
+    // Caller holds _sync.
+    private static bool IsLiveMemberLocked(ModeRuntime m, DeviceRuntime d) => m.Active && !m.Ending && m.Devices.Contains(d);
 
     // Caller holds _sync.
     private ModeStatus Status(ModeRuntime m) =>
