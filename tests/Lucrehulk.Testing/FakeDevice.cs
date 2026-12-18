@@ -84,6 +84,14 @@ public sealed class FakeDevice : IAdbDevice
     public Task AddForwardAsync(PortRule rule, CancellationToken ct) =>
         Locked(() => { _forwards.RemoveAll(r => r.Host == rule.Host); _forwards.Add(rule); return 0; });
 
+    /// <summary>Removing an absent rule is a silent no-op, as with the real client.</summary>
+    public Task RemoveReverseAsync(PortRule rule, CancellationToken ct) =>
+        Locked(() => _reverses.RemoveAll(r => r.Device == rule.Device));
+
+    /// <summary>Removing an absent rule is a silent no-op, as with the real client.</summary>
+    public Task RemoveForwardAsync(PortRule rule, CancellationToken ct) =>
+        Locked(() => _forwards.RemoveAll(r => r.Host == rule.Host));
+
     private Task<T> Locked<T>(Func<T> action)
     {
         lock (_gate)

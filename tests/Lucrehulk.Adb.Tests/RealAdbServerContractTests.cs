@@ -14,7 +14,7 @@ public sealed class RealAdbServerContractTests : AdbServerContractTests
         Assert.SkipWhen(string.IsNullOrWhiteSpace(serial), "LUCREHULK_TEST_SERIAL is not set");
         var client = new AdbServerClient(new AdbOptions());
         var device = (AdbDevice)client.GetDevice(serial!);
-        return new ContractTarget(client, serial!,
+        return new ContractTarget(client, serial!, "LUCREHULK-NO-SUCH-DEVICE",
             r => device.RemoveReverseAsync(r, CancellationToken.None),
             r => device.RemoveForwardAsync(r, CancellationToken.None),
             IsReal: true);

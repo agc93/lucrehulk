@@ -129,8 +129,10 @@ internal sealed class AdbConnection : IDisposable
     {
         var m = message.ToLowerInvariant();
         // A host-serial request for an unknown device is answered with an empty FAIL message.
-        if (m.Length == 0 || m.Contains("not found") || m.Contains("offline") || m.Contains("unauthorized")
-            || m.Contains("no devices") || m.Contains("device still connecting") || m.Contains("closed"))
+        // Narrow on purpose: "listener 'tcp:N' not found" (removing an absent rule) is not a device problem.
+        if (m.Length == 0 || (m.Contains("device '") && m.Contains("not found")) || m.Contains("device offline")
+            || m.Contains("device unauthorized") || m.Contains("no devices/emulators")
+            || m.Contains("device still connecting") || m.Contains("closed"))
             return new AdbDeviceUnavailableException(message.Length == 0 ? "device unavailable" : message);
         return new AdbException(message);
     }

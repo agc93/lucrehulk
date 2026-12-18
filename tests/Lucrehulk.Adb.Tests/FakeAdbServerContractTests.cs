@@ -9,7 +9,10 @@ public sealed class FakeAdbServerContractTests : AdbServerContractTests
     {
         var server = new FakeAdbServer();
         var device = server.AddDevice("FAKE1");
-        return new ContractTarget(server, "FAKE1",
+        server.AddDevice("OFF1", DeviceConnection.Offline);
+        return new ContractTarget(server, "FAKE1", "OFF1",
+            r => device.RemoveReverseAsync(r, CancellationToken.None),
+            r => device.RemoveForwardAsync(r, CancellationToken.None),
             TriggerChange: () => server.SetConnection("FAKE1", DeviceConnection.Offline),
             ScriptExit3: () => device.OnShell(a => a[0] == "sh", new ShellResult(3, "", "")));
     }

@@ -187,27 +187,33 @@ public sealed class AdbServerClientTests
         }
     }
 
+    /// <summary>Answers the get-state probe with "device", then the list-forward request with <paramref name="payload"/>.</summary>
+    private static Func<StubConnection, Task> OnlineThenForwardList(string serial, string payload) => async c =>
+    {
+        var request = await c.ReadRequestAsync();
+        if (request == $"host-serial:{serial}:get-state")
+            await c.OkayWithPayloadAsync("device");
+        else
+        {
+            Assert.Equal("host:list-forward", request);
+            await c.OkayWithPayloadAsync(payload);
+        }
+    };
+
     [Fact]
     public async Task ListForwards_FiltersBySerial_AndParsesFixture()
     {
         var payload = Fixture("adb-forward-list.rule") + "OTHER tcp:1 tcp:2\n";
-        await using var stub = new StubAdbServer(async c =>
-        {
-            Assert.Equal("host:list-forward", await c.ReadRequestAsync());
-            await c.OkayWithPayloadAsync(payload);
-        });
+        await using var stub = new StubAdbServer(OnlineThenForwardList("ZY22KR4SMG", payload));
         var rules = await new AdbServerClient(stub.Options).GetDevice("ZY22KR4SMG").ListForwardsAsync(Ct);
         Assert.Equal([new PortRule("tcp:9999", "tcp:9999")], rules);
+        Assert.Equal(["host-serial:ZY22KR4SMG:get-state", "host:list-forward"], stub.Requests);
     }
 
     [Fact]
     public async Task ListForwards_DirectionIsHostThenDevice()
     {
-        await using var stub = new StubAdbServer(async c =>
-        {
-            await c.ReadRequestAsync();
-            await c.OkayWithPayloadAsync("S1 tcp:1111 tcp:2222\n");
-        });
+        await using var stub = new StubAdbServer(OnlineThenForwardList("S1", "S1 tcp:1111 tcp:2222\n"));
         var rules = await new AdbServerClient(stub.Options).GetDevice("S1").ListForwardsAsync(Ct);
         Assert.Equal([new PortRule("tcp:2222", "tcp:1111")], rules);
     }
@@ -215,12 +221,85 @@ public sealed class AdbServerClientTests
     [Fact]
     public async Task ListForwards_Empty()
     {
+        await using var stub = new StubAdbServer(OnlineThenForwardList("S1", Fixture("adb-forward-list.empty")));
+        Assert.Empty(await new AdbServerClient(stub.Options).GetDevice("S1").ListForwardsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ListForwards_UnknownSerial_GetStateFail_ThrowsUnavailable()
+    {
         await using var stub = new StubAdbServer(async c =>
         {
             await c.ReadRequestAsync();
-            await c.OkayWithPayloadAsync(Fixture("adb-forward-list.empty"));
+            await c.FailAsync("device 'S1' not found");
         });
-        Assert.Empty(await new AdbServerClient(stub.Options).GetDevice("S1").ListForwardsAsync(Ct));
+        await Assert.ThrowsAsync<AdbDeviceUnavailableException>(() =>
+            new AdbServerClient(stub.Options).GetDevice("S1").ListForwardsAsync(Ct));
+        Assert.Equal(["host-serial:S1:get-state"], stub.Requests);
+    }
+
+    [Theory]
+    [InlineData("offline")]
+    [InlineData("unauthorized")]
+    public async Task ListForwards_NotOnlineState_ThrowsUnavailable(string state)
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.OkayWithPayloadAsync(state);
+        });
+        await Assert.ThrowsAsync<AdbDeviceUnavailableException>(() =>
+            new AdbServerClient(stub.Options).GetDevice("S1").ListForwardsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task RemoveReverse_ListenerNotFound_IsSilentSuccess()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY");
+            await c.FailAsync("listener 'tcp:8888' not found");
+        });
+        await ((AdbDevice)new AdbServerClient(stub.Options).GetDevice("S1")).RemoveReverseAsync(new("tcp:8888", "tcp:8888"), Ct);
+    }
+
+    [Fact]
+    public async Task RemoveForward_ListenerNotFound_IsSilentSuccess()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.FailAsync("listener 'tcp:9999' not found");
+        });
+        await ((AdbDevice)new AdbServerClient(stub.Options).GetDevice("S1")).RemoveForwardAsync(new("tcp:9999", "tcp:9999"), Ct);
+    }
+
+    [Fact]
+    public async Task RemoveReverse_TransportDeviceNotFound_StillThrowsUnavailable()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.FailAsync("device 'S1' not found");
+        });
+        await Assert.ThrowsAsync<AdbDeviceUnavailableException>(async () =>
+            await ((AdbDevice)new AdbServerClient(stub.Options).GetDevice("S1")).RemoveReverseAsync(new("tcp:1", "tcp:1"), Ct));
+    }
+
+    [Fact]
+    public async Task OtherServiceFail_NotMentioningDevice_IsAdbException()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.FailAsync("listener 'tcp:1' not found");
+        });
+        var ex = await Assert.ThrowsAsync<AdbException>(() =>
+            new AdbServerClient(stub.Options).GetDevice("S1").AddForwardAsync(new("tcp:1", "tcp:1"), Ct));
+        Assert.IsNotType<AdbDeviceUnavailableException>(ex);
     }
 
     [Fact]

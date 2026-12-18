@@ -60,10 +60,11 @@ public sealed class AdbDevice : IAdbDevice
         await ReverseCommandAsync($"reverse:forward:{rule.Device};{rule.Host}", ct);
 
     public Task RemoveReverseAsync(PortRule rule, CancellationToken ct) =>
-        ReverseCommandAsync($"reverse:killforward:{rule.Device}", ct);
+        IgnoreAbsentRuleAsync(ReverseCommandAsync($"reverse:killforward:{rule.Device}", ct));
 
     public async Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct)
     {
+        await EnsureOnlineAsync(ct);
         using var conn = await _server.ConnectAsync(ct);
         using var timeout = AdbServerClient.Timeout(ct);
         await conn.SendAsync("host:list-forward", timeout.Token);
@@ -75,7 +76,30 @@ public sealed class AdbDevice : IAdbDevice
         HostSerialCommandAsync($"forward:{rule.Host};{rule.Device}", ct);
 
     public Task RemoveForwardAsync(PortRule rule, CancellationToken ct) =>
-        HostSerialCommandAsync($"killforward:{rule.Host}", ct);
+        IgnoreAbsentRuleAsync(HostSerialCommandAsync($"killforward:{rule.Host}", ct));
+
+    /// <summary>Removing a rule that does not exist is an idempotent success.</summary>
+    private static async Task IgnoreAbsentRuleAsync(Task command)
+    {
+        try
+        {
+            await command;
+        }
+        catch (AdbException e) when (e.Message.StartsWith("listener ", StringComparison.Ordinal))
+        {
+        }
+    }
+
+    /// <summary>host:list-forward covers all devices, so probe this one first; unknown or non-online devices throw.</summary>
+    private async Task EnsureOnlineAsync(CancellationToken ct)
+    {
+        using var conn = await _server.ConnectAsync(ct);
+        using var timeout = AdbServerClient.Timeout(ct);
+        await conn.SendAsync($"host-serial:{Serial}:get-state", timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        var state = await conn.ReadLengthPrefixedAsync(timeout.Token);
+        if (state != "device") throw new AdbDeviceUnavailableException($"device '{Serial}' is {state}");
+    }
 
     private async Task<AdbConnection> OpenTransportAsync(CancellationToken ct)
     {
