@@ -155,10 +155,10 @@ public sealed class StateTests
         Assert.False(await s.CheckAsync(_device, Ct));
         await s.ApplyAsync(_device, Ct);
         Assert.True(await s.CheckAsync(_device, Ct));
-        Assert.Equal("30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+        Assert.Equal("v:30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
 
         await s.ApplyAsync(_device, Ct);
-        Assert.Equal("30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+        Assert.Equal("v:30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
 
         await s.RevertAsync(_device, Ct);
         Assert.Equal("30000", _device.GetSetting("system", "screen_off_timeout"));
@@ -238,4 +238,106 @@ public sealed class StateTests
     [Fact]
     public void Factory_KindIsCaseInsensitive() =>
         Assert.Equal("awake", Create(new StateEntry { State = "Awake" }).Kind);
+
+    [Fact]
+    public async Task Setting_OriginalRealNullString_TreatedAsUnset_RevertDeletes()
+    {
+        _device.SetSetting("system", "screen_off_timeout", "null"); // indistinguishable from unset on a device
+        var s = Create(Setting());
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal("unset", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+        await s.RevertAsync(_device, Ct);
+        Assert.Null(_device.GetSetting("system", "screen_off_timeout"));
+    }
+
+    [Fact]
+    public async Task Setting_SavedRecordEncoding_ValueIsPrefixed()
+    {
+        _device.SetSetting("system", "screen_off_timeout", "unset");
+        await Create(Setting()).ApplyAsync(_device, Ct);
+        Assert.Equal("v:unset", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+        await Create(Setting()).RevertAsync(_device, Ct);
+        Assert.Equal("unset", _device.GetSetting("system", "screen_off_timeout"));
+    }
+
+    [Fact]
+    public async Task Setting_FailedPut_RemovesRecordCreatedByThisApply()
+    {
+        _device.OnShell(a => a.Contains("put"), new ShellResult(1, "", "boom"));
+        await Assert.ThrowsAsync<DeviceOperationException>(() => Create(Setting()).ApplyAsync(_device, Ct));
+        Assert.Empty(_saved.Items);
+    }
+
+    [Fact]
+    public async Task Setting_FailedPut_KeepsPreexistingRecord()
+    {
+        _saved.Items[(Mode, "SER1", "system/screen_off_timeout")] = "v:30000";
+        _device.OnShell(a => a.Contains("put"), new ShellResult(1, "", "boom"));
+        await Assert.ThrowsAsync<DeviceOperationException>(() => Create(Setting()).ApplyAsync(_device, Ct));
+        Assert.Equal("v:30000", _saved.Get(Mode, "SER1", "system/screen_off_timeout"));
+    }
+
+    [Fact]
+    public async Task Setting_Revert_RestoresEvenWhenDeviceValueChanged()
+    {
+        _device.SetSetting("system", "screen_off_timeout", "30000");
+        var s = Create(Setting());
+        await s.ApplyAsync(_device, Ct);
+        _device.SetSetting("system", "screen_off_timeout", "12345");
+        await s.RevertAsync(_device, Ct);
+        Assert.Equal("30000", _device.GetSetting("system", "screen_off_timeout"));
+    }
+
+    [Fact]
+    public async Task Reverse_ConflictingRule_UnsatisfiedAndReplacedByApply()
+    {
+        await _device.AddReverseAsync(new PortRule("tcp:8888", "tcp:9000"), Ct);
+        var s = Create(new StateEntry { State = "reverse", Ports = ["tcp:8888"] });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal([new PortRule("tcp:8888", "tcp:8888")], _device.Reverses);
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Forward_ConflictingRule_UnsatisfiedAndReplacedByApply()
+    {
+        await _device.AddForwardAsync(new PortRule("tcp:9000", "tcp:7777"), Ct);
+        var s = Create(new StateEntry { State = "forward", Ports = ["tcp:7777"] });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await s.ApplyAsync(_device, Ct);
+        Assert.Equal([new PortRule("tcp:7777", "tcp:7777")], _device.Forwards);
+    }
+
+    [Fact]
+    public async Task ReverseAndForward_UnrelatedExtraRule_ToleratedAndLeftAlone()
+    {
+        var extra = new PortRule("tcp:1111", "tcp:2222");
+        await _device.AddReverseAsync(extra, Ct);
+        await _device.AddForwardAsync(extra, Ct);
+        var r = Create(new StateEntry { State = "reverse", Ports = ["tcp:8888"] });
+        var f = Create(new StateEntry { State = "forward", Ports = ["tcp:8888"] });
+        await r.ApplyAsync(_device, Ct);
+        await f.ApplyAsync(_device, Ct);
+        Assert.True(await r.CheckAsync(_device, Ct));
+        Assert.True(await f.CheckAsync(_device, Ct));
+        Assert.Contains(extra, _device.Reverses);
+        Assert.Contains(extra, _device.Forwards);
+        Assert.Equal(2, _device.Reverses.Count);
+        Assert.Equal(2, _device.Forwards.Count);
+    }
+
+    [Theory]
+    [InlineData("reverse", "tcp:8888;x")]
+    [InlineData("reverse", "tcp:")]
+    [InlineData("forward", "tcp: 8888")]
+    [InlineData("forward", "tcp:8888 ")]
+    [InlineData("reverse", "8888")]
+    [InlineData("forward", "tcp:123456")]
+    [InlineData("reverse", "tcp:8888\n")]
+    public void PortState_InvalidEndpoint_Throws(string kind, string port)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => Create(new StateEntry { State = kind, Ports = [port] }));
+        Assert.Contains("Ports", ex.Message);
+    }
 }

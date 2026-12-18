@@ -21,6 +21,18 @@ public sealed class FakeAdbServerTests
     }
 
     [Fact]
+    public async Task Add_RebindsRuleOnSameKeyEndpoint()
+    {
+        var dev = new FakeAdbServer().AddDevice("S1");
+        await dev.AddReverseAsync(new PortRule("tcp:8888", "tcp:9000"), Ct);
+        await dev.AddReverseAsync(new PortRule("tcp:8888", "tcp:8888"), Ct);
+        Assert.Equal([new PortRule("tcp:8888", "tcp:8888")], await dev.ListReversesAsync(Ct));
+        await dev.AddForwardAsync(new PortRule("tcp:9000", "tcp:7777"), Ct);
+        await dev.AddForwardAsync(new PortRule("tcp:8000", "tcp:7777"), Ct);
+        Assert.Equal([new PortRule("tcp:8000", "tcp:7777")], await dev.ListForwardsAsync(Ct));
+    }
+
+    [Fact]
     public async Task Rules_ClearedWhenDeviceLeavesOnline()
     {
         var server = new FakeAdbServer();

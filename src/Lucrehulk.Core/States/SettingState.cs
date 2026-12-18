@@ -8,6 +8,8 @@ namespace Lucrehulk.Core.States;
 public sealed partial class SettingState : IState
 {
     private const string NullOutput = "null";
+    private const string UnsetRecord = "unset";
+    private const string ValuePrefix = "v:";
 
     [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
     private static partial Regex KeyPattern();
@@ -38,20 +40,33 @@ public sealed partial class SettingState : IState
 
     public async Task<bool> CheckAsync(IAdbDevice d, CancellationToken ct) => await ReadAsync(d, ct) == _value;
 
+    // Android prints the literal "null" for an unset key, so the device cannot distinguish an unset setting from one
+    // whose real value is the string "null"; both are recorded as "unset" and revert deletes the key.
+    // The record is "unset" or "v:<value>", so it is never ambiguous with "nothing saved" (Get returns null).
     public async Task ApplyAsync(IAdbDevice d, CancellationToken ct)
     {
-        // The original is recorded literally ("null" when unset) so a null original is distinguishable from "nothing saved".
-        _saved.SaveIfAbsent(_mode, d.Serial, SavedKey, await ReadAsync(d, ct));
-        await RunAsync(d, ["settings", "put", _ns, _key, _value], ct);
+        var original = await ReadAsync(d, ct);
+        var created = _saved.SaveIfAbsent(_mode, d.Serial, SavedKey, original == NullOutput ? UnsetRecord : ValuePrefix + original);
+        try
+        {
+            await RunAsync(d, ["settings", "put", _ns, _key, _value], ct);
+        }
+        catch
+        {
+            // Only drop a record this call created; a pre-existing record still describes the true original.
+            if (created) _saved.Remove(_mode, d.Serial, SavedKey);
+            throw;
+        }
     }
 
+    // Revert restores the saved original unconditionally, even if the device no longer holds the managed value.
     public async Task RevertAsync(IAdbDevice d, CancellationToken ct)
     {
-        var original = _saved.Get(_mode, d.Serial, SavedKey);
-        if (original is null) return;
-        await RunAsync(d, original == NullOutput
+        var record = _saved.Get(_mode, d.Serial, SavedKey);
+        if (record is null) return;
+        await RunAsync(d, record == UnsetRecord
             ? ["settings", "delete", _ns, _key]
-            : ["settings", "put", _ns, _key, original], ct);
+            : ["settings", "put", _ns, _key, record[ValuePrefix.Length..]], ct);
         _saved.Remove(_mode, d.Serial, SavedKey);
     }
 
