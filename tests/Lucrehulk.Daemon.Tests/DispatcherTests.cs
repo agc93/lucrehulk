@@ -283,6 +283,28 @@ public sealed class DispatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task AnAdHocActionQueuedBeforeAModeStartIsRefusedOnceTheModeOwnsTheDevice()
+    {
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, Bounded);
+
+        // Free when checked, so it is queued; the mode claims the device while it waits in the lane.
+        var action = _s.Dispatcher.RunActionAsync("dash", Req("sleep"), Bounded);
+        var start = _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        var ct = Bounded;
+        while (!_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _)) await Task.Delay(1, ct); // the start has claimed it
+        Assert.False(action.IsCompleted);
+        release.SetResult();
+        await blocker;
+
+        var ex = await CodeOf(action);
+        await start;
+        Assert.Equal("device_in_mode", ex.Code);
+        Assert.Equal(0, TestStack.Count(_s.Dash, "KEYCODE_SLEEP"));
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP")); // the mode's own state was applied
+    }
+
+    [Fact]
     public async Task CancellationWhileQueuedSendsNothing()
     {
         var release = new TaskCompletionSource();

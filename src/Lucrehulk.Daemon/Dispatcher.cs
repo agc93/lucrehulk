@@ -49,12 +49,11 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         var run = await ParseActionAsync(request);
 
         if (supervisor.TryGetOwner(serial, out var owner) && !request.Force)
-            throw new LucrehulkApiException(ErrorCodes.DeviceInMode,
-                $"Device '{device}' belongs to active mode '{owner}'; stop the mode or force the action.");
+            throw InMode(device, owner);
         if (tracker.GetConnection(serial) != DeviceConnection.Online)
             throw Unavailable(device);
 
-        Task Work(CancellationToken t) => ActAsync(device, serial, owner, run, t);
+        Task Work(CancellationToken t) => ActAsync(device, serial, owner, request.Force, run, t);
         try
         {
             // Without force nothing is committed until the command runs, so the caller's token may drop it from the lane.
@@ -70,7 +69,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         }
     }
 
-    private async Task ActAsync(string device, string serial, string? owner,
+    private async Task ActAsync(string device, string serial, string? owner, bool force,
         Func<IAdbDevice, CancellationToken, Task> run, CancellationToken ct)
     {
         if (owner is not null)
@@ -86,6 +85,9 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         }
         await queue.RunAsync(serial, async t =>
         {
+            // A mode may have claimed the device while a plain (non-forced) action waited in the lane; its states are
+            // applied in the same lane after this, so refusing here keeps the action out of the mode.
+            if (!force && supervisor.TryGetOwner(serial, out var claimedBy)) throw InMode(device, claimedBy);
             // The connection may have dropped while the work waited in the lane.
             if (tracker.GetConnection(serial) != DeviceConnection.Online) throw Unavailable(device);
             await run(server.GetDevice(serial), t).ConfigureAwait(false);
@@ -247,6 +249,9 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
     }
 
     private static LucrehulkApiException BadRequest(string message) => new(ErrorCodes.BadRequest, message);
+
+    private static LucrehulkApiException InMode(string device, string mode) =>
+        new(ErrorCodes.DeviceInMode, $"Device '{device}' belongs to active mode '{mode}'; stop the mode or force the action.");
 
     private static LucrehulkApiException Unavailable(string device) =>
         new(ErrorCodes.DeviceUnavailable, $"Device '{device}' is not online.");
