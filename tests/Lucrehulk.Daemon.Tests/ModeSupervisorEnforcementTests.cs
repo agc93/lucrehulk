@@ -4,6 +4,7 @@ using Lucrehulk.Core.Ops;
 using Lucrehulk.Daemon.Modes;
 using Lucrehulk.Testing;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Lucrehulk.Daemon.Tests;
 
@@ -630,6 +631,92 @@ public sealed partial class ModeSupervisorTests
         Assert.Equal(new ActiveMode("dash", Lease.Infinite, startedAt), Assert.Single(_store.Load().ActiveModes));
         Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
         Assert.Empty(Mutations(DashSerial));
+    }
+
+    // ---- Wall-clock expiry (suspend) ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task ALeaseThatPassedDuringSuspendEndsAtTheNextTickWithoutApplyingKeepStates()
+    {
+        var clock = new SkewedTimeProvider(_time);
+        var sup = Supervisor(clock);
+        await sup.StartAsync("dash", Lease.For(TimeSpan.FromMinutes(30), clock), Bounded);
+        _time.Advance(TimeSpan.FromMinutes(10)); // ten minutes of the lease pass normally
+        await SettleAsync();
+        Assert.True(sup.GetStatus("dash")!.Active);
+
+        // The PC suspends: the wall clock moves ten hours, the monotonic timers do not.
+        clock.Skew = TimeSpan.FromHours(10);
+        _dash.Wakefulness = FakeWakefulness.Dozing;
+        _dash.FocusedComponent = HomeComponent;
+        _server.Clear();
+        _time.Advance(Interval); // the next enforcement tick
+
+        await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
+        Assert.Equal([Sleep], Mutations(DashSerial)); // end actions only: nothing woken or launched
+        Assert.Empty(_store.Load().ActiveModes);
+        Assert.Contains(_log.Entries, e => e.Message.Contains("lease expired"));
+    }
+
+    [Fact]
+    public async Task ALeaseThatPassedDuringSuspendEndsWhenTheDeviceReconnects()
+    {
+        _options.Modes["dash"].CheckInterval = "1h";
+        var clock = new SkewedTimeProvider(_time);
+        var sup = Supervisor(clock);
+        await sup.ResumeAsync(Bounded);
+        await sup.StartAsync("dash", Lease.For(TimeSpan.FromMinutes(30), clock), Bounded);
+        await DisconnectAsync(DashSerial);
+
+        clock.Skew = TimeSpan.FromHours(10);
+        _dash.Wakefulness = FakeWakefulness.Dozing;
+        _dash.FocusedComponent = HomeComponent;
+        _server.Clear();
+        await ReconnectAsync(DashSerial); // USB re-enumerates after resume
+
+        await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
+        Assert.Equal([Sleep], Mutations(DashSerial));
+        Assert.Empty(_dash.Reverses);
+        Assert.Empty(_store.Load().ActiveModes);
+    }
+
+    [Fact]
+    public async Task ARecheckOfAModeWhoseLeasePassedDuringSuspendEndsItOnce()
+    {
+        _options.Modes["dash"].CheckInterval = "1h";
+        var clock = new SkewedTimeProvider(_time);
+        var sup = Supervisor(clock);
+        await sup.StartAsync("dash", Lease.For(TimeSpan.FromMinutes(30), clock), Bounded);
+        clock.Skew = TimeSpan.FromHours(10);
+        _server.Clear();
+
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => sup.RecheckAsync(DashSerial, Bounded)));
+
+        await WaitForAsync(() => !sup.GetStatus("dash")!.Active);
+        await SettleAsync();
+        Assert.Equal([Sleep], Mutations(DashSerial));
+    }
+
+    // The wall clock (GetUtcNow) can be moved ahead of the inner fake clock without firing any timer, as across a
+    // suspend: .NET timers run on the monotonic clock, which does not advance while the machine sleeps.
+    private sealed class SkewedTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private long _skewTicks;
+
+        public TimeSpan Skew
+        {
+            get => TimeSpan.FromTicks(Interlocked.Read(ref _skewTicks));
+            set => Interlocked.Exchange(ref _skewTicks, value.Ticks);
+        }
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow() + Skew;
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            inner.CreateTimer(callback, state, dueTime, period);
     }
 
     // Runs a callback once, on the next GetUtcNow call, then behaves as the inner provider.

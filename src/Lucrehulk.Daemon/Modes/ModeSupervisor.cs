@@ -203,7 +203,7 @@ public sealed partial class ModeSupervisor : IDisposable
         List<Task<bool>> runs;
         lock (_sync)
         {
-            if (!m.Active || m.Ending)
+            if (!m.Active || m.Ending || ExpireIfPastLocked(m))
                 throw new ModeNotActiveException(mode, action);
             runs = [.. m.Devices
                 .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
@@ -374,8 +374,9 @@ public sealed partial class ModeSupervisor : IDisposable
         return false;
     }
 
-    // Caller holds _sync.
-    private static bool IsLiveMemberLocked(ModeRuntime m, DeviceRuntime d) => m.Active && !m.Ending && m.Devices.Contains(d);
+    // Caller holds _sync. A mode whose lease has passed by the wall clock is not live, even before its expiry has run.
+    private bool IsLiveMemberLocked(ModeRuntime m, DeviceRuntime d) =>
+        m.Active && !m.Ending && m.Devices.Contains(d) && !(m.Lease?.IsExpired(_time) ?? false);
 
     // Caller holds _sync.
     private ModeStatus Status(ModeRuntime m) =>

@@ -31,6 +31,29 @@ public sealed partial class ModeSupervisor
         if (!ReferenceEquals(old, timer)) old?.Dispose();
     }
 
+    /// <summary>
+    /// True when the mode's finite lease has passed by the wall clock. Then it also starts the normal expiry (at most
+    /// once per generation, off this thread) and the caller must apply nothing. Caller holds _sync.
+    /// </summary>
+    /// <remarks>
+    /// Lease timers alone are not enough: .NET timers run on the monotonic clock, which does not advance while the
+    /// machine is suspended (and ignores wall-clock jumps), so after a resume the timer can still be minutes or hours
+    /// away from firing although <see cref="Lease.ExpiresAt"/> is long past. Every enforcement path therefore compares
+    /// the lease with <see cref="TimeProvider.GetUtcNow"/> before applying anything.
+    /// </remarks>
+    private bool ExpireIfPastLocked(ModeRuntime m)
+    {
+        if (m.Lease is not { } lease || !lease.IsExpired(_time)) return false;
+        if (m.ExpiryStarted != m.Generation)
+        {
+            m.ExpiryStarted = m.Generation;
+            var generation = m.Generation;
+            // Off this thread: ExpireAsync may run device work synchronously, and the caller holds _sync.
+            _ = Task.Run(() => ExpireAsync(m, generation));
+        }
+        return true;
+    }
+
     // ExpireAsync catches and logs everything, so the task is safe to drop.
     private void OnLeaseTimer(object? state)
     {

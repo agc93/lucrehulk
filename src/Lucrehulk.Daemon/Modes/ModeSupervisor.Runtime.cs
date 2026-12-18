@@ -44,6 +44,10 @@ public sealed partial class ModeSupervisor
         public Lease? Lease;
         public DateTimeOffset StartedAt;
         public long Generation;
+
+        /// <summary>The generation whose wall-clock expiry has been started (see ExpireIfPastLocked); -1 for none.</summary>
+        public long ExpiryStarted = -1;
+
         public ITimer? Timer;
         public List<DeviceRuntime> Devices = [];
         public List<string> Released = [];

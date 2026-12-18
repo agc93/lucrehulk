@@ -31,6 +31,7 @@ public sealed partial class ModeSupervisor
         lock (_sync)
         {
             if (_disposed || !TryGetLiveMemberLocked(serial, out m, out d)) return;
+            if (ExpireIfPastLocked(m)) return; // the lease passed while the machine slept: end the mode instead
         }
         await ApplyToDeviceAsync(m, d, _shutdown.Token).ConfigureAwait(false);
     }
@@ -58,6 +59,7 @@ public sealed partial class ModeSupervisor
         lock (_sync)
         {
             if (_disposed || !m.Active || m.Ending) return;
+            if (ExpireIfPastLocked(m)) return; // the lease passed while the machine slept: end the mode instead
             serials = [.. m.Devices.Select(d => d.Serial)
                 .Where(s => _tracker.GetConnection(s) == DeviceConnection.Online)];
         }
