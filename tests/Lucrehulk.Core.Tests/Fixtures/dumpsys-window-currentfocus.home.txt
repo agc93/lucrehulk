@@ -1,0 +1,1 @@
+  mCurrentFocus=Window{25044e u0 com.ss.squarehome2/com.ss.squarehome2.MainActivity}
