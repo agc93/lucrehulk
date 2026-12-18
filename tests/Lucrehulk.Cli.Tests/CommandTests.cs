@@ -195,7 +195,7 @@ public class CommandTests
     [Fact]
     public async Task Daemon_unavailable_gives_exit_2_with_a_hint()
     {
-        var c = new FakeClient { Fail = () => new DaemonUnavailableException("nope") };
+        var c = new FakeClient { Fail = () => new DaemonConnectException("nope") };
         var r = await Run(c, "devices");
         Assert.Equal(2, r.Exit);
         Assert.Contains("not running", r.Err);
@@ -242,7 +242,7 @@ public class CommandTests
     public async Task Wait_retries_a_failing_client_until_it_succeeds()
     {
         var failures = 3;
-        var c = new FakeClient { Fail = () => failures-- > 0 ? new DaemonUnavailableException("x") : null };
+        var c = new FakeClient { Fail = () => failures-- > 0 ? new DaemonConnectException("x") : null };
         var r = await Run(c, "devices", "--wait", "5s");
         Assert.Equal(0, r.Exit);
         Assert.Equal(4, c.Calls.Count);
@@ -251,7 +251,7 @@ public class CommandTests
     [Fact]
     public async Task Wait_gives_up_after_the_duration_with_exit_2()
     {
-        var c = new FakeClient { Fail = () => new DaemonUnavailableException("x") };
+        var c = new FakeClient { Fail = () => new DaemonConnectException("x") };
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var r = await Run(c, "devices", "--wait", "500ms");
         Assert.Equal(2, r.Exit);
@@ -261,7 +261,7 @@ public class CommandTests
     [Fact]
     public async Task Without_wait_unavailable_is_not_retried()
     {
-        var c = new FakeClient { Fail = () => new DaemonUnavailableException("x") };
+        var c = new FakeClient { Fail = () => new DaemonConnectException("x") };
         await Run(c, "devices");
         Assert.Single(c.Calls);
     }
@@ -283,5 +283,46 @@ public class CommandTests
         server!.Dispose();
         Assert.Equal(0, r.Exit);
         Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(8));
+    }
+
+    [Fact]
+    public async Task Wait_does_not_resend_a_request_when_the_connection_is_dropped_after_sending()
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(200, Drop: true));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var r = await Cli.RunAsync(client, "key", "tv", "K", "--wait", "5s");
+        Assert.Equal(2, r.Exit);
+        Assert.Single(server.Requests);
+        Assert.Contains("may or may not have run", r.Err);
+        Assert.DoesNotContain("not running", r.Err);
+    }
+
+    [Fact]
+    public async Task Wait_does_not_resend_a_request_the_daemon_never_answers()
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(200, "{}", Delay: TimeSpan.FromSeconds(10)));
+        using var client = new SocketLucrehulkClient(server.Path, requestTimeout: TimeSpan.FromMilliseconds(300));
+        var r = await Cli.RunAsync(client, "mode", "action", "m", "a", "--wait", "5s");
+        Assert.Equal(2, r.Exit);
+        Assert.Single(server.Requests);
+        Assert.Contains("may or may not have run", r.Err);
+        Assert.DoesNotContain("not running", r.Err);
+    }
+
+    [Fact]
+    public async Task Wait_retries_a_refused_connection_until_it_elapses()
+    {
+        var path = StubServer.TempPath();
+        using (var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                   System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified))
+        {
+            s.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(path));
+        }
+        using var client = new SocketLucrehulkClient(path);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await Cli.RunAsync(client, "devices", "--wait", "700ms");
+        Assert.Equal(2, r.Exit);
+        Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(5));
+        Assert.Contains("not running", r.Err);
     }
 }

@@ -29,7 +29,7 @@ public abstract class DaemonCommand<TSettings>(ILucrehulkClient client, CliOutpu
                     await RunAsync(settings, cts.Token);
                     return ExitCodes.Ok;
                 }
-                catch (DaemonUnavailableException) when (deadline is { } d && DateTime.UtcNow + PollInterval < d)
+                catch (DaemonConnectException) when (deadline is { } d && DateTime.UtcNow + PollInterval < d)
                 {
                     await Task.Delay(PollInterval, cts.Token);
                 }

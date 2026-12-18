@@ -62,7 +62,7 @@ public static class Cli
 /// <summary>A tiny HTTP/1.1 server on a Unix socket.</summary>
 public sealed class StubServer : IDisposable
 {
-    public sealed record Reply(int Status, string? Body = null, string ContentType = "application/json", TimeSpan? Delay = null);
+    public sealed record Reply(int Status, string? Body = null, string ContentType = "application/json", TimeSpan? Delay = null, bool Drop = false);
 
     private readonly Socket _listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
     private readonly CancellationTokenSource _cts = new();
@@ -122,6 +122,7 @@ public sealed class StubServer : IDisposable
                 var text = Encoding.UTF8.GetString(body);
                 lock (Requests) Requests.Add($"{parts[0]} {parts[1]} {text}");
                 var reply = _handler(parts[0], parts[1], text);
+                if (reply.Drop) return;
                 if (reply.Delay is { } d) await Task.Delay(d, _cts.Token);
                 var payload = Encoding.UTF8.GetBytes(reply.Body ?? "");
                 var header = $"HTTP/1.1 {reply.Status} X\r\nContent-Type: {reply.ContentType}\r\nContent-Length: {payload.Length}\r\n\r\n";

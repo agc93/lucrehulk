@@ -79,7 +79,7 @@ public class SocketClientTests
     public async Task A_missing_socket_is_daemon_unavailable()
     {
         using var client = new SocketLucrehulkClient(StubServer.TempPath());
-        var e = await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetStatusAsync(TestContext.Current.CancellationToken));
+        var e = await Assert.ThrowsAsync<DaemonConnectException>(() => client.GetStatusAsync(TestContext.Current.CancellationToken));
         Assert.Contains("daemon", e.Message);
     }
 
@@ -92,7 +92,7 @@ public class SocketClientTests
             s.Bind(new UnixDomainSocketEndPoint(path)); // bound but never listening: the file exists, connect is refused
         }
         using var client = new SocketLucrehulkClient(path);
-        await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<DaemonConnectException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -100,7 +100,8 @@ public class SocketClientTests
     {
         using var server = new StubServer((_, _, _) => new StubServer.Reply(200, "[]", Delay: TimeSpan.FromSeconds(5)));
         using var client = new SocketLucrehulkClient(server.Path, requestTimeout: TimeSpan.FromMilliseconds(300));
-        await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
+        var e = await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
+        Assert.IsNotType<DaemonConnectException>(e);
     }
 
     [Fact]

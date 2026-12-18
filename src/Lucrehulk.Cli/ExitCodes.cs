@@ -25,8 +25,10 @@ public static class ExitCodes
                 case XdgRuntimeDirUnsetException:
                     return (DaemonUnavailable,
                         $"The lucrehulk daemon socket cannot be located because XDG_RUNTIME_DIR is not set, so the daemon is not running for this session. {StartHint}");
+                case DaemonConnectException c:
+                    return (DaemonUnavailable, $"The lucrehulk daemon is not running. {StartHint} ({c.Message})");
                 case DaemonUnavailableException d:
-                    return (DaemonUnavailable, $"The lucrehulk daemon is not running. {StartHint} ({d.Message})");
+                    return (DaemonUnavailable, d.Message);
                 case LucrehulkApiException a:
                     return FromApi(a);
             }

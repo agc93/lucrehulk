@@ -26,5 +26,11 @@ public sealed class LucrehulkApiException(string code, string message) : Excepti
     public string Code { get; } = code;
 }
 
-/// <summary>The daemon could not be reached.</summary>
-public sealed class DaemonUnavailableException(string message) : Exception(message);
+/// <summary>The daemon could not be reached, or stopped answering.</summary>
+public class DaemonUnavailableException(string message) : Exception(message);
+
+/// <summary>
+/// Establishing the connection failed (socket missing, refused or connect timeout), so nothing was sent
+/// and the request is safe to retry.
+/// </summary>
+public sealed class DaemonConnectException(string message) : DaemonUnavailableException(message);

@@ -48,6 +48,11 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
             }
             return new NetworkStream(socket, ownsSocket: true);
         }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            socket.Dispose();
+            throw new DaemonConnectException($"Could not connect to the lucrehulk daemon at {_socketPath}: {e.Message}");
+        }
         catch
         {
             socket.Dispose();
@@ -179,9 +184,18 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
         return new LucrehulkApiException(fallback, $"The daemon answered HTTP {status} {response.ReasonPhrase}".TrimEnd());
     }
 
-    private DaemonUnavailableException Unavailable(HttpRequestException e) =>
-        new($"Could not reach the lucrehulk daemon at {_socketPath}: {(e.InnerException ?? e).Message}");
+    // Only a failure to connect is a DaemonConnectException (safe to retry); anything after the request may
+    // have been sent is a plain DaemonUnavailableException.
+    private static DaemonUnavailableException Unavailable(HttpRequestException e)
+    {
+        for (Exception? x = e; x is not null; x = x.InnerException)
+        {
+            if (x is DaemonConnectException c) return new DaemonConnectException(c.Message);
+        }
+        return new DaemonUnavailableException(
+            $"The lucrehulk daemon did not respond (connection lost or timed out); the command may or may not have run. ({(e.InnerException ?? e).Message})");
+    }
 
-    private DaemonUnavailableException TimedOut() =>
-        new($"The lucrehulk daemon at {_socketPath} did not respond in time.");
+    private static DaemonUnavailableException TimedOut() =>
+        new("The lucrehulk daemon did not respond (connection lost or timed out); the command may or may not have run.");
 }
