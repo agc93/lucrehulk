@@ -163,7 +163,7 @@ Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`
 | `recheck <device>` | Asks the daemon to check the device's mode states now and re-apply what is missing. Does nothing for a device that is not in an active mode. |
 | `mode start <mode>` | Starts a mode. Requires exactly one of `--lease <duration>` or `--infinite`. A lease is at most 366 days. |
 | `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. |
-| `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active. |
+| `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active; if none of its devices is online the command fails (exit 1) and nothing is sent. |
 
 `wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again).
 

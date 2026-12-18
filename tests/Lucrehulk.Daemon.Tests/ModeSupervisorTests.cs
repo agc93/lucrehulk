@@ -347,6 +347,34 @@ public sealed partial class ModeSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task NamedActionWithNoOnlineDeviceIsUnavailable()
+    {
+        var sup = Supervisor();
+        await sup.StartAsync("teleprompter", Lease.Infinite, Bounded);
+        _tracker.Set(PhoneSerial, DeviceConnection.Offline);
+        _server.Clear();
+
+        var ex = await Assert.ThrowsAsync<AdbDeviceUnavailableException>(() => sup.RunNamedActionAsync("teleprompter", "next", Bounded));
+
+        Assert.Contains("'teleprompter'", ex.Message);
+        Assert.Empty(_server.Calls(PhoneSerial));
+    }
+
+    [Fact]
+    public async Task NamedActionWithSomeDevicesOnlineRunsOnThose()
+    {
+        var sup = Supervisor();
+        await sup.StartAsync("pair", Lease.Infinite, Bounded);
+        _tracker.Set(DashSerial, DeviceConnection.Offline);
+        _server.Clear();
+
+        await sup.RunNamedActionAsync("pair", "next", Bounded);
+
+        Assert.Empty(_server.Calls(DashSerial));
+        Assert.Equal(["shell input keyevent KEYCODE_DPAD_RIGHT"], Mutations(SideSerial));
+    }
+
+    [Fact]
     public async Task UnknownNamedActionThrows()
     {
         var sup = Supervisor();

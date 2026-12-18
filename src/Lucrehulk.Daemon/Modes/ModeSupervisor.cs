@@ -196,6 +196,9 @@ public sealed partial class ModeSupervisor : IDisposable
         }
     }
 
+    /// <summary>Runs the mode's named action on each of its devices that is Online, in each device's lane.</summary>
+    /// <exception cref="ModeNotActiveException">The mode is not active, is ending, or its lease has passed.</exception>
+    /// <exception cref="AdbDeviceUnavailableException">None of the mode's devices is Online, so nothing was sent.</exception>
     public async Task RunNamedActionAsync(string mode, string action, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(action);
@@ -212,8 +215,12 @@ public sealed partial class ModeSupervisor : IDisposable
         {
             if (!m.Active || m.Ending || ExpireIfPastLocked(m))
                 throw new ModeNotActiveException(mode, action);
-            runs = [.. m.Devices
-                .Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online)
+            var online = m.Devices.Where(d => _tracker.GetConnection(d.Serial) == DeviceConnection.Online).ToList();
+            // Sending nothing at all is a failure, not a success: the caller would believe the action ran.
+            if (online.Count == 0)
+                throw new AdbDeviceUnavailableException(
+                    $"No device of mode '{mode}' is online; action '{action}' was not run.");
+            runs = [.. online
                 .Select(d => _queue.RunAsync(d.Serial, t => RunStepAsync(async s =>
                 {
                     await Task.Yield();

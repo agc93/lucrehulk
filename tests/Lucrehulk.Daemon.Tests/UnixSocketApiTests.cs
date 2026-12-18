@@ -197,6 +197,21 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task NamedActionWithItsDeviceOfflineIs503()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), TestContext.Current.CancellationToken);
+        _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);
+
+        var r = await Post("v1/modes/dash/actions/next");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
+        var e = await ErrorOf(r);
+        Assert.Equal("device_unavailable", e.Code);
+        Assert.Contains("'dash'", e.Message);
+        Assert.Equal(0, TestStack.Count(_s.Dash, "KEYCODE_DPAD_RIGHT"));
+    }
+
+    [Fact]
     public async Task DeviceFailureIs502()
     {
         _s.Dash.OnShell(a => a.Contains("KEYCODE_SLEEP"), new ShellResult(1, "", "boom"));
