@@ -1,4 +1,5 @@
 using Lucrehulk.Core.Adb;
+using Lucrehulk.Core.States;
 using Microsoft.Extensions.Logging;
 
 namespace Lucrehulk.Daemon.Modes;
@@ -87,6 +88,12 @@ public sealed partial class ModeSupervisor
             _logger?.LogInformation("mode {Mode}: device {Device} ({Serial}) is satisfied again", m.Name, d.Name, d.Serial);
     }
 
+    /// <summary>How long a launched app may take to come to the front before a foreground state counts as failed.</summary>
+    internal static readonly TimeSpan ForegroundSettleTime = TimeSpan.FromSeconds(3);
+
+    /// <summary>How often the focus is read back while waiting for a launched app.</summary>
+    internal static readonly TimeSpan ForegroundPollInterval = TimeSpan.FromMilliseconds(250);
+
     // Runs inside the device's queue lane. Stops at the first state that fails: later states may depend on it.
     private async Task<string?> ApplyStatesAsync(ModeRuntime m, string serial, CancellationToken ct)
     {
@@ -97,7 +104,7 @@ public sealed partial class ModeSupervisor
             {
                 if (await state.CheckAsync(device, ct).ConfigureAwait(false)) continue;
                 await state.ApplyAsync(device, ct).ConfigureAwait(false);
-                if (!await state.CheckAsync(device, ct).ConfigureAwait(false))
+                if (!await ReadBackAsync(state, device, ct).ConfigureAwait(false))
                     return $"state '{state.Kind}' did not hold after apply";
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -110,6 +117,22 @@ public sealed partial class ModeSupervisor
             }
         }
         return null;
+    }
+
+    // Checks a just-applied state. An app's focus changes asynchronously after `am start` (a cold start takes from
+    // hundreds of milliseconds to seconds), so a checkable foreground state is polled for up to ForegroundSettleTime;
+    // every other state is read back once.
+    private async Task<bool> ReadBackAsync(IState state, IAdbDevice device, CancellationToken ct)
+    {
+        if (await state.CheckAsync(device, ct).ConfigureAwait(false)) return true;
+        if (state is not ForegroundState { IsCheckable: true }) return false;
+        var deadline = _time.GetUtcNow() + ForegroundSettleTime;
+        while (_time.GetUtcNow() < deadline)
+        {
+            await Task.Delay(ForegroundPollInterval, _time, ct).ConfigureAwait(false);
+            if (await state.CheckAsync(device, ct).ConfigureAwait(false)) return true;
+        }
+        return false;
     }
 
     // End actions in order, then reverts in keep order. A failing step is recorded and the rest still run. A device

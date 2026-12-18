@@ -12,6 +12,12 @@ public sealed class ForegroundState(DeviceOps ops, LaunchSpec spec) : IState
 {
     public string Kind => "foreground";
 
+    /// <summary>
+    /// True when the state can be checked (the launch names a component). An action-only launch never checks true,
+    /// so there is no point waiting for it to.
+    /// </summary>
+    public bool IsCheckable => !string.IsNullOrEmpty(spec.Component);
+
     public async Task<bool> CheckAsync(IAdbDevice d, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(spec.Component)) return false;

@@ -104,7 +104,7 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 | `asleep` | | The device is asleep. Applied with `KEYCODE_SLEEP`. |
 | `reverse` | `ports` (required, list of `tcp:<port>`) | Each `adb reverse tcp:<port> tcp:<port>` rule exists. |
 | `forward` | `ports` (required, list of `tcp:<port>`) | Each `adb forward tcp:<port> tcp:<port>` rule exists. |
-| `foreground` | `launch` (required) | The focused component equals `launch.component`. When it is not, the launch is run. A launch without `component` cannot be checked, so it is run on every check. |
+| `foreground` | `launch` (required) | The focused component equals `launch.component`. When it is not, the launch is run and the daemon waits up to 3 seconds for the app to come to the front before reporting that the state did not hold. A launch without `component` cannot be checked, so it is run on every check. |
 | `setting` | `namespace` (`system`, `secure` or `global`), `key`, `value` (all required) | `settings get <namespace> <key>` equals `value`. The original value is saved and restored when the mode ends; a key that was unset is deleted again. |
 
 An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.

@@ -39,6 +39,16 @@ public sealed class FakeDevice : IAdbDevice
     public FakeWakefulness Wakefulness { get; set; } = FakeWakefulness.Awake;
     public string FocusedComponent { get; set; } = HomeComponent;
 
+    /// <summary>
+    /// How many focus reads (<c>dumpsys window</c>) after a successful <c>am start</c> still show the previous focus,
+    /// as on a real device where an app takes hundreds of milliseconds or more to come to the front. 0 (default):
+    /// the focus changes at once.
+    /// </summary>
+    public int FocusChangeDelayReads { get; set; }
+
+    private string? _pendingFocus;
+    private int _readsUntilFocus;
+
     public IReadOnlyList<IReadOnlyList<string>> ShellCalls { get { lock (_gate) return [.. _shellCalls]; } }
     public IReadOnlyList<PortRule> Reverses { get { lock (_gate) return [.. _reverses]; } }
     public IReadOnlyList<PortRule> Forwards { get { lock (_gate) return [.. _forwards]; } }
@@ -147,7 +157,14 @@ public sealed class FakeDevice : IAdbDevice
         if (text.Contains("dumpsys power", StringComparison.Ordinal))
             return Ok(PowerText());
         if (text.Contains("dumpsys window", StringComparison.Ordinal))
+        {
+            if (_pendingFocus is not null && _readsUntilFocus-- <= 0)
+            {
+                FocusedComponent = _pendingFocus;
+                _pendingFocus = null;
+            }
             return Ok(FocusText());
+        }
 
         var m = Regex.Match(text, @"^input keyevent (KEYCODE_\w+)");
         if (m.Success)
@@ -188,7 +205,15 @@ public sealed class FakeDevice : IAdbDevice
 
         if (argv.Contains("-S"))
             _forceStopped.Add(component.Split('/')[0]);
-        FocusedComponent = component;
+        if (FocusChangeDelayReads > 0)
+        {
+            _pendingFocus = component;
+            _readsUntilFocus = FocusChangeDelayReads;
+        }
+        else
+        {
+            FocusedComponent = component;
+        }
         return Ok($"Starting: Intent {{ cmp={component} }}\n");
     }
 

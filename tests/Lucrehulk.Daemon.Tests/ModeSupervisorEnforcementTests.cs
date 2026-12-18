@@ -651,6 +651,69 @@ public sealed partial class ModeSupervisorTests
         Assert.Empty(Mutations(DashSerial));
     }
 
+    // ---- Foreground read-back -----------------------------------------------------------------------------------
+
+    // Advances the fake clock in small steps until the task completes; returns how much fake time it took.
+    private async Task<TimeSpan> DriveAsync(Task task, TimeSpan step)
+    {
+        var start = _time.GetUtcNow();
+        var ct = Bounded;
+        while (!task.IsCompleted)
+        {
+            await Task.Delay(2, ct);
+            if (!task.IsCompleted) _time.Advance(step);
+        }
+        await task;
+        return _time.GetUtcNow() - start;
+    }
+
+    [Fact]
+    public async Task AnAppThatTakesAMomentToComeToTheFrontIsSatisfied()
+    {
+        _options.Modes["dash"].CheckInterval = "1h";
+        _dash.FocusChangeDelayReads = 3; // the app is in front at the fourth focus read after am start
+        var sup = Supervisor();
+
+        var start = sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var took = await DriveAsync(start, TimeSpan.FromMilliseconds(50));
+
+        var d = (await start).Devices["dash"];
+        Assert.True(d.Satisfied);
+        Assert.Null(d.LastError);
+        Assert.Equal(1, Count(DashSerial, Launch));
+        Assert.InRange(took, TimeSpan.FromMilliseconds(750), TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task AnAppThatNeverComesToTheFrontFailsAfterThreeSeconds()
+    {
+        _options.Modes["dash"].CheckInterval = "1h";
+        _dash.OnShell(a => a is ["am", "start", ..], new ShellResult(0, "Starting: Intent\n", "")); // focus never changes
+        var sup = Supervisor();
+
+        var start = sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var took = await DriveAsync(start, TimeSpan.FromMilliseconds(50));
+
+        var d = (await start).Devices["dash"];
+        Assert.False(d.Satisfied);
+        Assert.Contains("state 'foreground' did not hold after apply", d.LastError);
+        Assert.InRange(took, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3.3));
+        Assert.Equal(1, Count(DashSerial, Launch));
+        Assert.Equal(1 + 1 + 1 + 12, Count(DashSerial, "dumpsys window")); // check, lock guard, read-back, 12 polls
+    }
+
+    [Fact]
+    public async Task OtherStatesAreReadBackOnceWithoutWaiting()
+    {
+        _dash.OnShell(a => a.Contains("KEYCODE_WAKEUP"), new ShellResult(0, "", "")); // wake has no effect
+        var sup = Supervisor();
+
+        var status = await sup.StartAsync("dash", Lease.Infinite, Bounded); // no fake time passes
+
+        Assert.Contains("state 'awake' did not hold after apply", status.Devices["dash"].LastError);
+        Assert.Equal(2, Count(DashSerial, "dumpsys power"));
+    }
+
     // ---- Locked devices and repeated failures --------------------------------------------------------------------
 
     private async Task TickAsync()
