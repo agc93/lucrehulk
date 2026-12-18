@@ -7,4 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="../Lucrehulk.Core/Lucrehulk.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Jaahas.Spectre.Extensions.Hosting" Version="3.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+  </ItemGroup>
 </Project>

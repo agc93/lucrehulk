@@ -6,13 +6,19 @@ namespace Lucrehulk.Core.Contracts;
 /// <summary>The JSON settings of the daemon API, shared by the server and clients: camelCase, enums as strings.</summary>
 public static class LucrehulkJson
 {
-    public static JsonSerializerOptions Options { get; } = Create();
+    public static JsonSerializerOptions Options { get; } = Create(JsonUnmappedMemberHandling.Disallow);
 
-    private static JsonSerializerOptions Create()
+    /// <summary>
+    /// The same settings as <see cref="Options"/> but ignoring unknown members, for clients, so that a newer
+    /// daemon does not break an older client.
+    /// </summary>
+    public static JsonSerializerOptions LenientOptions { get; } = Create(JsonUnmappedMemberHandling.Skip);
+
+    private static JsonSerializerOptions Create(JsonUnmappedMemberHandling unmapped = JsonUnmappedMemberHandling.Disallow)
     {
         var o = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
-            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+            UnmappedMemberHandling = unmapped,
         };
         o.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
         return o;

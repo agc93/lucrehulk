@@ -1,0 +1,116 @@
+using System.Net.Sockets;
+using Lucrehulk.Core;
+using Lucrehulk.Core.Contracts;
+
+namespace Lucrehulk.Cli.Tests;
+
+public class SocketClientTests
+{
+    private static StubServer.Reply Json(int status, string body) => new(status, body);
+
+    [Theory]
+    [InlineData(409, ErrorCodes.DeviceInMode)]
+    [InlineData(409, ErrorCodes.ModeConflict)]
+    [InlineData(409, ErrorCodes.ModeNotActive)]
+    [InlineData(404, ErrorCodes.UnknownDevice)]
+    [InlineData(404, ErrorCodes.UnknownMode)]
+    [InlineData(404, ErrorCodes.UnknownAction)]
+    [InlineData(503, ErrorCodes.DeviceUnavailable)]
+    [InlineData(502, ErrorCodes.DeviceError)]
+    [InlineData(400, ErrorCodes.BadRequest)]
+    [InlineData(500, ErrorCodes.Internal)]
+    public async Task Error_bodies_map_to_api_exceptions(int status, string code)
+    {
+        using var server = new StubServer((_, _, _) => Json(status, $$"""{"code":"{{code}}","message":"msg for {{code}}"}"""));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var e = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            client.RunActionAsync("tv", new AdHocActionRequest("wake", null, null, false), TestContext.Current.CancellationToken));
+        Assert.Equal(code, e.Code);
+        Assert.Equal($"msg for {code}", e.Message);
+    }
+
+    [Theory]
+    [InlineData(409, "", ErrorCodes.Internal)]
+    [InlineData(404, "", ErrorCodes.NotFound)]
+    [InlineData(400, "<html>no</html>", ErrorCodes.BadRequest)]
+    [InlineData(413, "not json", ErrorCodes.BadRequest)]
+    [InlineData(502, "{\"unrelated\":1}", ErrorCodes.Internal)]
+    [InlineData(500, "[1,2", ErrorCodes.Internal)]
+    public async Task Empty_or_non_json_error_bodies_fall_back_to_a_status_code(int status, string body, string expected)
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(status, body, "text/html"));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var e = await Assert.ThrowsAsync<LucrehulkApiException>(() => client.StopModeAsync("m", TestContext.Current.CancellationToken));
+        Assert.Equal(expected, e.Code);
+        Assert.Contains(status.ToString(), e.Message);
+    }
+
+    [Fact]
+    public async Task Success_bodies_ignore_unknown_members()
+    {
+        using var server = new StubServer((_, _, _) => Json(200,
+            """[{"name":"tv","serial":"S","connection":"online","mode":null,"futureThing":{"a":1}}]"""));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var devices = await client.GetDevicesAsync(TestContext.Current.CancellationToken);
+        Assert.Equal([new DeviceInfo("tv", "S", Lucrehulk.Core.Adb.DeviceConnection.Online, null)], devices);
+    }
+
+    [Fact]
+    public async Task Requests_use_the_expected_routes_and_bodies()
+    {
+        using var server = new StubServer((_, p, _) => p.EndsWith("/start")
+            ? Json(200, """{"mode":"m","active":true,"leaseExpiresAt":null,"devices":{}}""")
+            : new StubServer.Reply(204));
+        using var client = new SocketLucrehulkClient(server.Path);
+        await client.RecheckAsync("tv 1", TestContext.Current.CancellationToken);
+        await client.RunModeActionAsync("m", "go", TestContext.Current.CancellationToken);
+        var status = await client.StartModeAsync("m", new StartModeRequest("infinite"), TestContext.Current.CancellationToken);
+        await client.RunActionAsync("tv", new AdHocActionRequest("key", "K", null, true), TestContext.Current.CancellationToken);
+        Assert.True(status.Active);
+        Assert.Equal("POST /v1/devices/tv%201/recheck ", server.Requests[0]);
+        Assert.Equal("POST /v1/modes/m/actions/go ", server.Requests[1]);
+        Assert.Equal("""POST /v1/modes/m/start {"lease":"infinite"}""", server.Requests[2]);
+        Assert.StartsWith("POST /v1/devices/tv/actions ", server.Requests[3]);
+        Assert.Contains("\"action\":\"key\"", server.Requests[3]);
+        Assert.Contains("\"force\":true", server.Requests[3]);
+    }
+
+    [Fact]
+    public async Task A_missing_socket_is_daemon_unavailable()
+    {
+        using var client = new SocketLucrehulkClient(StubServer.TempPath());
+        var e = await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetStatusAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("daemon", e.Message);
+    }
+
+    [Fact]
+    public async Task A_refused_connection_is_daemon_unavailable()
+    {
+        var path = StubServer.TempPath();
+        using (var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+        {
+            s.Bind(new UnixDomainSocketEndPoint(path)); // bound but never listening: the file exists, connect is refused
+        }
+        using var client = new SocketLucrehulkClient(path);
+        await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task A_slow_daemon_times_out_as_unavailable()
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(200, "[]", Delay: TimeSpan.FromSeconds(5)));
+        using var client = new SocketLucrehulkClient(server.Path, requestTimeout: TimeSpan.FromMilliseconds(300));
+        await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.GetDevicesAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Cancellation_is_honoured()
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(200, "[]", Delay: TimeSpan.FromSeconds(10)));
+        using var client = new SocketLucrehulkClient(server.Path);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetDevicesAsync(cts.Token));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
+    }
+}
