@@ -138,25 +138,30 @@ public sealed class FakeDevice : IAdbDevice
         return Ok($"Starting: Intent {{ cmp={component} }}\n");
     }
 
-    private string PowerText() =>
-        Fixture("dumpsys-power-wakefulness." + Wakefulness switch
-        {
-            FakeWakefulness.Awake => "awake",
-            FakeWakefulness.Dozing => "dozing-settled",
-            FakeWakefulness.Dreaming => "dreaming",
-            _ => "none",
-        }) ?? $"  mWakefulness={Wakefulness}\n  mWakefulnessChanging=false\n";
+    // Asleep has no real-device fixture (real devices only reach Dozing), so it is an explicit synthetic constant.
+    public const string SyntheticAsleepPowerText = "  mWakefulness=Asleep\n  mWakefulnessChanging=false\n";
 
+    private string PowerText() =>
+        Wakefulness switch
+        {
+            FakeWakefulness.Awake => Fixture("dumpsys-power-wakefulness.awake"),
+            FakeWakefulness.Dozing => Fixture("dumpsys-power-wakefulness.dozing-settled"),
+            FakeWakefulness.Dreaming => Fixture("dumpsys-power-wakefulness.dreaming"),
+            _ => SyntheticAsleepPowerText,
+        };
+
+    // Components without a fixture (registered via AddKnownComponent) get a synthetic line in the real format.
     private string FocusText() =>
-        (FocusFixtures.TryGetValue(FocusedComponent, out var slug) ? Fixture("dumpsys-window-currentfocus." + slug) : null)
-        ?? $"  mCurrentFocus=Window{{1a2b3c u0 {FocusedComponent}}}\n";
+        FocusFixtures.TryGetValue(FocusedComponent, out var slug)
+            ? Fixture("dumpsys-window-currentfocus." + slug)
+            : $"  mCurrentFocus=Window{{1a2b3c u0 {FocusedComponent}}}\n";
 
     private static ShellResult Ok(string stdout) => new(0, stdout, "");
 
-    private static string? Fixture(string name)
+    public static string Fixture(string name)
     {
-        using var s = typeof(FakeDevice).Assembly.GetManifestResourceStream($"Fixtures.{name}.txt");
-        if (s is null) return null;
+        using var s = typeof(FakeDevice).Assembly.GetManifestResourceStream($"Fixtures.{name}.txt")
+            ?? throw new InvalidOperationException($"fixture '{name}' is not embedded in Lucrehulk.Testing");
         using var r = new StreamReader(s);
         return r.ReadToEnd();
     }

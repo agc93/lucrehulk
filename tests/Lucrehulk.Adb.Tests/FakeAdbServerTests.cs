@@ -12,8 +12,8 @@ public sealed class FakeAdbServerTests
     {
         var server = new FakeAdbServer();
         var dev = server.AddDevice("S1");
-        await dev.AddReverseAsync(new PortRule("8888", "8888"), Ct);
-        await dev.AddForwardAsync(new PortRule("9999", "9999"), Ct);
+        await dev.AddReverseAsync(new PortRule("tcp:8888", "tcp:8888"), Ct);
+        await dev.AddForwardAsync(new PortRule("tcp:9999", "tcp:9999"), Ct);
         Assert.Single(await dev.ListReversesAsync(Ct));
 
         server.SetConnection("S1", DeviceConnection.Offline);
@@ -30,8 +30,8 @@ public sealed class FakeAdbServerTests
     {
         var server = new FakeAdbServer();
         var dev = server.AddDevice("S1");
-        await dev.AddReverseAsync(new PortRule("8888", "8888"), Ct);
-        await dev.AddForwardAsync(new PortRule("9999", "9999"), Ct);
+        await dev.AddReverseAsync(new PortRule("tcp:8888", "tcp:8888"), Ct);
+        await dev.AddForwardAsync(new PortRule("tcp:9999", "tcp:9999"), Ct);
 
         server.RestartServer();
 
@@ -43,7 +43,7 @@ public sealed class FakeAdbServerTests
     public async Task ReAddingExistingRule_IsSilent()
     {
         var dev = new FakeAdbServer().AddDevice("S1");
-        var rule = new PortRule("8888", "8888");
+        var rule = new PortRule("tcp:8888", "tcp:8888");
         await dev.AddReverseAsync(rule, Ct);
         await dev.AddReverseAsync(rule, Ct);
         await dev.AddForwardAsync(rule, Ct);
@@ -60,12 +60,12 @@ public sealed class FakeAdbServerTests
         Assert.Equal(FakeWakefulness.Dozing, dev.Wakefulness);
         var power = await dev.ShellAsync(["dumpsys", "power"], Ct);
         Assert.Equal(0, power.ExitCode);
-        Assert.Contains("mWakefulness=Dozing", power.StdOut);
+        Assert.Equal(FakeDevice.Fixture("dumpsys-power-wakefulness.dozing-settled"), power.StdOut);
 
         await dev.ShellAsync(["input", "keyevent", "KEYCODE_WAKEUP"], Ct);
         Assert.Equal(FakeWakefulness.Awake, dev.Wakefulness);
         power = await dev.ShellAsync(["sh", "-c", "dumpsys power | grep mWakefulness"], Ct);
-        Assert.Contains("mWakefulness=Awake", power.StdOut);
+        Assert.Equal(FakeDevice.Fixture("dumpsys-power-wakefulness.awake"), power.StdOut);
     }
 
     [Fact]
@@ -79,7 +79,64 @@ public sealed class FakeAdbServerTests
         Assert.Equal(["com.android.settings"], dev.ForceStopped);
 
         var focus = await dev.ShellAsync(["dumpsys window | grep mCurrentFocus"], Ct);
-        Assert.Contains("com.android.settings/com.android.settings.SubSettings", focus.StdOut);
+        Assert.Equal(FakeDevice.Fixture("dumpsys-window-currentfocus.settings"), focus.StdOut);
+    }
+
+    [Theory]
+    [InlineData(FakeWakefulness.Awake, "dumpsys-power-wakefulness.awake")]
+    [InlineData(FakeWakefulness.Dozing, "dumpsys-power-wakefulness.dozing-settled")]
+    [InlineData(FakeWakefulness.Dreaming, "dumpsys-power-wakefulness.dreaming")]
+    public async Task Dumpsys_Power_ServesRealFixtureForEachState(FakeWakefulness state, string fixture)
+    {
+        var dev = new FakeAdbServer().AddDevice("S1");
+        dev.Wakefulness = state;
+        var r = await dev.ShellAsync(["dumpsys", "power"], Ct);
+        Assert.Equal(FakeDevice.Fixture(fixture), r.StdOut);
+    }
+
+    [Fact]
+    public async Task Dumpsys_Power_AsleepIsExplicitSyntheticText()
+    {
+        var dev = new FakeAdbServer().AddDevice("S1");
+        dev.Wakefulness = FakeWakefulness.Asleep;
+        var r = await dev.ShellAsync(["dumpsys", "power"], Ct);
+        Assert.Equal(FakeDevice.SyntheticAsleepPowerText, r.StdOut);
+    }
+
+    [Theory]
+    [InlineData("com.ss.squarehome2/com.ss.squarehome2.MainActivity", "home")]
+    [InlineData("com.android.settings/com.android.settings.SubSettings", "settings")]
+    [InlineData("NotificationShade", "lockscreen")]
+    [InlineData("com.android.dreams.basic/android.service.dreams.DreamActivity", "dreaming")]
+    public async Task Dumpsys_Window_ServesRealFixtureForEachFocus(string component, string fixture)
+    {
+        var dev = new FakeAdbServer().AddDevice("S1");
+        dev.FocusedComponent = component;
+        var r = await dev.ShellAsync(["dumpsys", "window"], Ct);
+        Assert.Equal(FakeDevice.Fixture("dumpsys-window-currentfocus." + fixture), r.StdOut);
+    }
+
+    [Fact]
+    public void Fixture_MissingName_Throws() =>
+        Assert.Throws<InvalidOperationException>(() => FakeDevice.Fixture("no-such-fixture"));
+
+    [Theory]
+    [InlineData(DeviceConnection.Offline)]
+    [InlineData(DeviceConnection.Unauthorized)]
+    public async Task NonOnlineDevice_CallsThrow_AndRulesAreCleared(DeviceConnection state)
+    {
+        var server = new FakeAdbServer();
+        var dev = server.AddDevice("S1");
+        await dev.AddReverseAsync(new PortRule("tcp:8888", "tcp:8888"), Ct);
+        await dev.AddForwardAsync(new PortRule("tcp:9999", "tcp:9999"), Ct);
+
+        server.SetConnection("S1", state);
+
+        Assert.Empty(dev.Reverses);
+        Assert.Empty(dev.Forwards);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dev.ShellAsync(["echo"], Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dev.AddReverseAsync(new PortRule("tcp:1", "tcp:1"), Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dev.ListForwardsAsync(Ct));
     }
 
     [Fact]
