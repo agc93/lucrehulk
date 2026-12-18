@@ -90,7 +90,10 @@ public sealed class DeviceTracker : BackgroundService
         var pipeline = new ResiliencePipelineBuilder { TimeProvider = _time }
             .AddRetry(new RetryStrategyOptions
             {
-                ShouldHandle = new PredicateBuilder().Handle<Exception>(e => e is not OperationCanceledException),
+                // A timeout-style OCE is a failure to retry; only cancellation of the pipeline itself (shutdown) is not.
+                ShouldHandle = args => ValueTask.FromResult(
+                    args.Outcome.Exception is { } e
+                    && !(e is OperationCanceledException && args.Context.CancellationToken.IsCancellationRequested)),
                 MaxRetryAttempts = int.MaxValue,
                 Delay = BaseBackoff,
                 MaxDelay = TimeSpan.FromSeconds(30),

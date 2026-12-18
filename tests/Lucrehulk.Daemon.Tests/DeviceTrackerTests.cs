@@ -17,15 +17,45 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
     private readonly Channel<DeviceEvent> _events = Channel.CreateUnbounded<DeviceEvent>();
     private DeviceTracker? _tracker;
 
+    private sealed class SpyServer(FakeAdbServer inner, FakeTimeProvider time) : IAdbServer
+    {
+        private int _probes, _subscriptions;
+        public int ThrowTimeoutsRemaining;
+        public List<DateTimeOffset> ProbeTimes { get; } = [];
+        public int Probes => Volatile.Read(ref _probes);
+        public int Subscriptions => Volatile.Read(ref _subscriptions);
+
+        public Task<bool> IsReachableAsync(CancellationToken ct)
+        {
+            lock (ProbeTimes) ProbeTimes.Add(time.GetUtcNow());
+            Interlocked.Increment(ref _probes);
+            return inner.IsReachableAsync(ct);
+        }
+
+        public IAdbDevice GetDevice(string serial) => inner.GetDevice(serial);
+
+        public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _subscriptions);
+            if (Interlocked.Decrement(ref ThrowTimeoutsRemaining) >= 0)
+                throw new TaskCanceledException("simulated adb timeout");
+            return inner.TrackDevicesAsync(ct);
+        }
+    }
+
     private sealed class NoRunner : IProcessRunner
     {
         public Task<int> RunAsync(IReadOnlyList<string> argv, CancellationToken ct) => Task.FromResult(0);
     }
 
-    private async Task<DeviceTracker> StartAsync(TimeSpan? debounce = null)
+    private SpyServer? _spy;
+
+    private async Task<DeviceTracker> StartAsync(TimeSpan? debounce = null, bool spy = false)
     {
-        var connector = new AdbServerConnector(_server, new AdbOptions(), new NoRunner(), _time);
-        _tracker = new DeviceTracker(_server, connector, _time, debounce ?? Debounce);
+        IAdbServer server = _server;
+        if (spy) server = _spy = new SpyServer(_server, _time) { ThrowTimeoutsRemaining = 0 };
+        var connector = new AdbServerConnector(server, new AdbOptions(), new NoRunner(), _time);
+        _tracker = new DeviceTracker(server, connector, _time, debounce ?? Debounce);
         _tracker.Changed += e => { _events.Writer.TryWrite(e); return Task.CompletedTask; };
         await _tracker.StartAsync(CancellationToken.None);
         return _tracker;
@@ -89,7 +119,10 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
         _server.SetConnection("S1", DeviceConnection.Offline);
         await WaitForAsync(() => tracker.GetConnection("S1") == DeviceConnection.Offline);
         _time.Advance(TimeSpan.FromSeconds(2));
+        await Task.Delay(50, TestContext.Current.CancellationToken); // let a (wrongly) early timer reach the channel
         Assert.False(_events.Reader.TryRead(out _));
+        _server.AddDevice("MARK");
+        Assert.Equal(new DeviceEvent("MARK", DeviceEventKind.Connected), await NextAsync());
 
         _time.Advance(TimeSpan.FromSeconds(1.5));
         Assert.Equal(new DeviceEvent("S1", DeviceEventKind.Disconnected), await NextAsync());
@@ -177,14 +210,25 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
         _server.AddDevice("A");
         _server.AddDevice("B");
         _server.AddDevice("U", DeviceConnection.Unauthorized);
-        await StartAsync(TimeSpan.FromHours(1));
+        await StartAsync(TimeSpan.FromHours(1), spy: true);
         await NextAsync();
         await NextAsync();
+        var subscriptionsBefore = _spy!.Subscriptions;
 
         _server.Reachable = false;
         _server.RestartServer();
-        _time.Advance(TimeSpan.FromSeconds(5));
+        var probesBefore = _spy.Probes;
+        for (var i = 0; i < 100 && _spy.Probes == probesBefore; i++) // tracker noticed the drop and is probing
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(2, TestContext.Current.CancellationToken);
+        }
+        Assert.True(_spy.Probes > probesBefore);
+
+        for (var i = 0; i < 40; i++) { _time.Advance(TimeSpan.FromMilliseconds(100)); await Task.Delay(1, TestContext.Current.CancellationToken); }
+        await Task.Delay(50, TestContext.Current.CancellationToken);
         Assert.False(_events.Reader.TryRead(out _)); // still down: nothing re-emitted
+        Assert.Equal(subscriptionsBefore, _spy.Subscriptions); // never resubscribed while unreachable
 
         _server.Reachable = true;
         await AdvanceUntilAsync(() => _events.Reader.Count >= 2);
@@ -192,6 +236,47 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
         var serials = new[] { await NextAsync(), await NextAsync() };
         Assert.All(serials, e => Assert.Equal(DeviceEventKind.Connected, e.Kind));
         Assert.Equal(["A", "B"], serials.Select(e => e.Serial).Order());
+        Assert.True(_spy.Subscriptions > subscriptionsBefore);
+    }
+
+    [Fact]
+    public async Task Reconnect_attempts_back_off_against_fake_time_while_server_is_down()
+    {
+        _server.Reachable = false;
+        await StartAsync(spy: true);
+        await WaitForAsync(() => _spy!.Probes >= 1);
+        Assert.Equal(1, _spy!.Probes); // no time has passed: exactly the first attempt
+
+        var start = _time.GetUtcNow();
+        for (var i = 0; i < 600; i++) { _time.Advance(TimeSpan.FromMilliseconds(100)); await Task.Delay(1, TestContext.Current.CancellationToken); }
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        DateTimeOffset[] times;
+        lock (_spy.ProbeTimes) times = [.. _spy.ProbeTimes];
+        var inFirstHalf = times.Count(t => t - start < TimeSpan.FromSeconds(30));
+        var inSecondHalf = times.Count(t => t - start >= TimeSpan.FromSeconds(30));
+        Assert.InRange(times.Length, 3, 15); // zero/fixed-1s backoff would be hundreds/60
+        Assert.True(inSecondHalf < inFirstHalf, $"gaps should grow: {inFirstHalf} then {inSecondHalf}");
+    }
+
+    [Fact]
+    public async Task Timeout_style_cancellation_from_the_server_is_retried_not_fatal()
+    {
+        _server.AddDevice("S1");
+        var tracker = await StartAsync(spy: true);
+        await tracker.StopAsync(CancellationToken.None);
+        tracker.Dispose();
+        _spy!.ThrowTimeoutsRemaining = 2;
+
+        var connector = new AdbServerConnector(_spy, new AdbOptions(), new NoRunner(), _time);
+        _tracker = new DeviceTracker(_spy, connector, _time, Debounce);
+        _tracker.Changed += e => { _events.Writer.TryWrite(e); return Task.CompletedTask; };
+        await _tracker.StartAsync(CancellationToken.None);
+
+        await AdvanceUntilAsync(() => _events.Reader.Count >= 1);
+        Assert.Equal(new DeviceEvent("S1", DeviceEventKind.Connected), await NextAsync());
+        Assert.Null(_tracker.ExecuteTask!.Exception);
+        Assert.False(_tracker.ExecuteTask.IsCompleted);
     }
 
     [Fact]
