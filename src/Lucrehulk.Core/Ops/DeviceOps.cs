@@ -13,8 +13,14 @@ public sealed partial class DeviceOps
     [GeneratedRegex(@"mWakefulness=(\w+)")]
     private static partial Regex WakefulnessPattern();
 
-    [GeneratedRegex(@"mCurrentFocus=Window\{\S+ \S+ (?<c>[^}\s]+)\}")]
+    [GeneratedRegex(@"mCurrentFocus=Window\{\S+(?: u\d+)? (?<c>[^}\s]+)\}")]
     private static partial Regex FocusPattern();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_.$]+(/[A-Za-z0-9_.$]+)?\z")]
+    private static partial Regex ComponentPattern();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
+    private static partial Regex NamePattern();
 
     public Task WakeAsync(IAdbDevice d, CancellationToken ct) => KeyAsync(d, "KEYCODE_WAKEUP", ct);
 
@@ -36,6 +42,18 @@ public sealed partial class DeviceOps
         if (string.IsNullOrEmpty(spec.Component) && string.IsNullOrEmpty(spec.Action))
             throw new ArgumentException("A launch spec needs a Component or an Action.", nameof(spec));
 
+        if (!string.IsNullOrEmpty(spec.Component) && (spec.Component[0] == '-' || !ComponentPattern().IsMatch(spec.Component)))
+            throw new ArgumentException($"Invalid component '{spec.Component}'.", nameof(spec));
+        if (string.IsNullOrEmpty(spec.Component) && (spec.Action![0] == '-' || !NamePattern().IsMatch(spec.Action)))
+            throw new ArgumentException($"Invalid action '{spec.Action}'.", nameof(spec));
+        if (spec.Extras is not null)
+            foreach (var (key, value) in spec.Extras)
+            {
+                if (key.Length == 0 || key[0] == '-' || !NamePattern().IsMatch(key))
+                    throw new ArgumentException($"Invalid extra key '{key}'.", nameof(spec));
+                ArgumentNullException.ThrowIfNull(value);
+            }
+
         var argv = new List<string> { "am", "start" };
         if (spec.ForceStop) argv.Add("-S");
         if (!string.IsNullOrEmpty(spec.Component)) argv.AddRange(["-n", spec.Component]);
@@ -54,6 +72,7 @@ public sealed partial class DeviceOps
     public async Task<Wakefulness> GetWakefulnessAsync(IAdbDevice d, CancellationToken ct)
     {
         var result = await d.ShellAsync(["sh", "-c", "dumpsys power | grep mWakefulness"], ct);
+        ThrowIfCheckFailed(result, "dumpsys power");
         var m = WakefulnessPattern().Match(result.StdOut);
         return m.Success
             ? m.Groups[1].Value switch
@@ -70,8 +89,19 @@ public sealed partial class DeviceOps
     public async Task<string?> GetFocusedComponentAsync(IAdbDevice d, CancellationToken ct)
     {
         var result = await d.ShellAsync(["sh", "-c", "dumpsys window | grep mCurrentFocus"], ct);
-        var m = FocusPattern().Match(result.StdOut);
-        return m.Success ? m.Groups["c"].Value : null;
+        ThrowIfCheckFailed(result, "dumpsys window");
+        // The first mCurrentFocus line wins.
+        var line = result.StdOut.Split('\n').FirstOrDefault(l => l.Contains("mCurrentFocus=", StringComparison.Ordinal));
+        var m = line is null ? null : FocusPattern().Match(line);
+        return m is { Success: true } ? m.Groups["c"].Value : null;
+    }
+
+    // "dumpsys ... | grep ..." exits 0 on a match and 1 when grep finds nothing (a legitimate Unknown/no-focus);
+    // anything above 1 means dumpsys or the shell itself failed.
+    private static void ThrowIfCheckFailed(ShellResult r, string what)
+    {
+        if (r.ExitCode > 1)
+            throw new DeviceOperationException($"{what} failed (exit {r.ExitCode}): {Output(r)}");
     }
 
     private static string Output(ShellResult r) => $"{r.StdOut}{r.StdErr}".Trim();

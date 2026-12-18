@@ -165,4 +165,91 @@ public sealed class DeviceOpsTests
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(0, output, ""));
         Assert.Null(await _ops.GetFocusedComponentAsync(_device, Ct));
     }
+
+    [Theory]
+    [InlineData("-S")]
+    [InlineData("--user")]
+    [InlineData("pkg/.Main extra")]
+    [InlineData("pkg/.Main;id")]
+    [InlineData("pkg/a/b")]
+    public async Task Launch_HostileComponent_Throws(string component)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => _ops.LaunchAsync(_device, new LaunchSpec(Component: component), Ct));
+        Assert.Empty(_device.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("-a")]
+    [InlineData("--user")]
+    [InlineData("a b")]
+    [InlineData("a;b")]
+    public async Task Launch_HostileAction_Throws(string action)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => _ops.LaunchAsync(_device, new LaunchSpec(Action: action), Ct));
+        Assert.Empty(_device.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("a b")]
+    [InlineData("a=b")]
+    [InlineData("-k")]
+    [InlineData("")]
+    public async Task Launch_HostileExtraKey_Throws(string key)
+    {
+        var spec = new LaunchSpec(Component: "pkg/.Main", Extras: new Dictionary<string, string> { [key] = "v" });
+        await Assert.ThrowsAsync<ArgumentException>(() => _ops.LaunchAsync(_device, spec, Ct));
+        Assert.Empty(_device.ShellCalls);
+    }
+
+    [Fact]
+    public async Task Launch_ExtraValueStartingWithDash_IsPassedLiterally()
+    {
+        _device.AddKnownComponent("pkg/.Main");
+        var spec = new LaunchSpec(Component: "pkg/.Main", Extras: new Dictionary<string, string> { ["k"] = "-S $(id)" });
+        await _ops.LaunchAsync(_device, spec, Ct);
+        Assert.Equal([Argv("am", "start", "-n", "pkg/.Main", "--es", "k", "-S $(id)")], _device.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("  mCurrentFocus=Window{abc pkg/.Act}\n", "pkg/.Act")]
+    [InlineData("  mCurrentFocus=Window{abc u10 pkg/.Act}\n", "pkg/.Act")]
+    [InlineData("  mCurrentFocus=Window{abc u0 pkg/.Act}\r\n", "pkg/.Act")]
+    [InlineData("  mCurrentFocus=Window{abc u0 pkg/.Act}  \r\n\r\n", "pkg/.Act")]
+    [InlineData("  mCurrentFocus=Window{abc u0 first/.A}\n  mCurrentFocus=Window{def u0 second/.B}\n", "first/.A")]
+    [InlineData("  mCurrentFocus=null\n  mCurrentFocus=Window{def u0 second/.B}\n", null)]
+    public async Task GetFocusedComponent_ToleratesFormats(string output, string? expected)
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(0, output, ""));
+        Assert.Equal(expected, await _ops.GetFocusedComponentAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task GetFocusedComponent_GrepNoMatchExit1_IsNull()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(1, "", ""));
+        Assert.Null(await _ops.GetFocusedComponentAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task GetWakefulness_GrepNoMatchExit1_IsUnknown()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys power"), new ShellResult(1, "", ""));
+        Assert.Equal(Wakefulness.Unknown, await _ops.GetWakefulnessAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task GetWakefulness_DumpsysFailure_Throws()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys power"), new ShellResult(127, "", "dumpsys: not found"));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetWakefulnessAsync(_device, Ct));
+        Assert.Contains("not found", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetFocusedComponent_DumpsysFailure_Throws()
+    {
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(2, "", "boom"));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Contains("boom", ex.Message);
+    }
 }
