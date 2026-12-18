@@ -1,0 +1,117 @@
+using System.Text;
+using Lucrehulk.Core.Adb;
+
+namespace Lucrehulk.Adb;
+
+/// <summary>A device addressed by USB serial through an <see cref="AdbServerClient"/>.</summary>
+public sealed class AdbDevice : IAdbDevice
+{
+    private readonly AdbServerClient _server;
+
+    internal AdbDevice(AdbServerClient server, string serial)
+    {
+        _server = server;
+        Serial = serial;
+    }
+
+    public string Serial { get; }
+
+    public async Task<ShellResult> ShellAsync(IReadOnlyList<string> argv, CancellationToken ct)
+    {
+        using var conn = await OpenTransportAsync(ct);
+        using (var timeout = AdbServerClient.Timeout(ct))
+        {
+            await conn.SendAsync("shell,v2,raw:" + ShellQuote.Join(argv), timeout.Token);
+            await conn.ReadStatusAsync(timeout.Token);
+        }
+
+        var stdout = new MemoryStream();
+        var stderr = new MemoryStream();
+        var header = new byte[5];
+        // The command itself may run long, so only the caller's token bounds the packet loop.
+        while (await conn.TryReadExactAsync(header, ct))
+        {
+            var length = BitConverter.ToInt32(header, 1);
+            var data = new byte[length];
+            await conn.ReadExactAsync(data, ct);
+            switch (header[0])
+            {
+                case 1: stdout.Write(data); break;
+                case 2: stderr.Write(data); break;
+                case 3:
+                    if (data.Length < 1) throw new AdbException("empty shell exit packet");
+                    return new ShellResult(data[0], Encoding.UTF8.GetString(stdout.ToArray()),
+                        Encoding.UTF8.GetString(stderr.ToArray()));
+            }
+        }
+        throw new AdbException("shell stream ended without an exit code");
+    }
+
+    public async Task<IReadOnlyList<PortRule>> ListReversesAsync(CancellationToken ct)
+    {
+        using var conn = await OpenTransportAsync(ct);
+        using var timeout = AdbServerClient.Timeout(ct);
+        await conn.SendAsync("reverse:list-forward", timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        return AdbParsing.ParseReverses(await conn.ReadLengthPrefixedAsync(timeout.Token));
+    }
+
+    public async Task AddReverseAsync(PortRule rule, CancellationToken ct) =>
+        await ReverseCommandAsync($"reverse:forward:{rule.Device};{rule.Host}", ct);
+
+    public Task RemoveReverseAsync(PortRule rule, CancellationToken ct) =>
+        ReverseCommandAsync($"reverse:killforward:{rule.Device}", ct);
+
+    public async Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct)
+    {
+        using var conn = await _server.ConnectAsync(ct);
+        using var timeout = AdbServerClient.Timeout(ct);
+        await conn.SendAsync("host:list-forward", timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        return AdbParsing.ParseForwards(await conn.ReadLengthPrefixedAsync(timeout.Token), Serial);
+    }
+
+    public Task AddForwardAsync(PortRule rule, CancellationToken ct) =>
+        HostSerialCommandAsync($"forward:{rule.Host};{rule.Device}", ct);
+
+    public Task RemoveForwardAsync(PortRule rule, CancellationToken ct) =>
+        HostSerialCommandAsync($"killforward:{rule.Host}", ct);
+
+    private async Task<AdbConnection> OpenTransportAsync(CancellationToken ct)
+    {
+        var conn = await _server.ConnectAsync(ct);
+        try
+        {
+            using var timeout = AdbServerClient.Timeout(ct);
+            await conn.SendAsync("host:transport:" + Serial, timeout.Token);
+            await conn.ReadStatusAsync(timeout.Token);
+            return conn;
+        }
+        catch
+        {
+            conn.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Device-side service: replies OKAY (accepted), OKAY (done), then possibly a port echo, then closes.</summary>
+    private async Task ReverseCommandAsync(string service, CancellationToken ct)
+    {
+        using var conn = await OpenTransportAsync(ct);
+        using var timeout = AdbServerClient.Timeout(ct);
+        await conn.SendAsync(service, timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        await conn.DrainAsync(timeout.Token);
+    }
+
+    private async Task HostSerialCommandAsync(string service, CancellationToken ct)
+    {
+        using var conn = await _server.ConnectAsync(ct);
+        using var timeout = AdbServerClient.Timeout(ct);
+        await conn.SendAsync($"host-serial:{Serial}:{service}", timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        await conn.DrainAsync(timeout.Token);
+    }
+}
