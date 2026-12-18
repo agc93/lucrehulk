@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Overcut contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Build output
+[Bb]in/
+[Oo]bj/
+artifacts/
+dist/
+
+# Tools the build downloads (build/Options.cs)
+tools/
+[Dd]ebug/
+[Rr]elease/
+*.nupkg
+*.snupkg
+
+# Test results and coverage
+[Tt]est[Rr]esults/
+*.trx
+coverage*.json
+coverage*.xml
+*.received.*
+
+# IDEs and editors
+.vs/
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.user
+*.suo
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local configuration and secrets
+.env
+*.local.yaml
+
+tmp/
+vendor/
+
+docs/superpowers/
