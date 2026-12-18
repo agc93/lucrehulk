@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Xdg.Directories" Version="0.2.0" />
+  </ItemGroup>
+</Project>
