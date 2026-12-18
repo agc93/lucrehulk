@@ -21,14 +21,13 @@ public sealed class StateStore(string stateDir)
             try
             {
                 var state = JsonSerializer.Deserialize<PersistedState>(File.ReadAllBytes(FilePath), Json);
-                if (state is { Version: PersistedState.CurrentVersion }
-                    && state.ActiveModes is not null && state.PendingEnds is not null && state.SavedSettings is not null
-                    && state.ActiveModes.TrueForAll(m => m is { Lease: not null, Mode: not null }))
-                    return state;
+                if (IsValid(state)) return state!;
             }
             catch (JsonException) { }
 
-            MoveAside();
+            try { MoveAside(); }
+            catch (IOException) { } // bad file stays in place; the next atomic Save overwrites it
+            catch (UnauthorizedAccessException) { }
             return new PersistedState();
         }
     }
@@ -56,6 +55,12 @@ public sealed class StateStore(string stateDir)
             }
         }
     }
+
+    private static bool IsValid(PersistedState? s) =>
+        s is { Version: PersistedState.CurrentVersion, ActiveModes: not null, PendingEnds: not null, SavedSettings: not null }
+        && s.ActiveModes.TrueForAll(m => m is { Mode: not null, Lease: not null })
+        && s.PendingEnds.TrueForAll(p => p is { Mode: not null, Serial: not null })
+        && s.SavedSettings.TrueForAll(v => v is { Mode: not null, Serial: not null, Key: not null });
 
     private void MoveAside()
     {

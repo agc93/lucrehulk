@@ -3,7 +3,6 @@ using Lucrehulk.Core.States;
 
 namespace Lucrehulk.Core.Tests;
 
-[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
 public sealed class StateStoreTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "lucrehulk-ss-" + Guid.NewGuid().ToString("N"));
@@ -13,7 +12,8 @@ public sealed class StateStoreTests : IDisposable
     {
         if (Directory.Exists(_dir))
         {
-            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             Directory.Delete(_dir, true);
         }
     }
@@ -66,8 +66,10 @@ public sealed class StateStoreTests : IDisposable
     }
 
     [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void FailedSaveLeavesPreviousFileIntactAndNoTempFile()
     {
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "chmod does not restrict a privileged process");
         var store = new StateStore(_dir);
         store.Save(Sample());
         var before = File.ReadAllText(File_);
@@ -101,6 +103,14 @@ public sealed class StateStoreTests : IDisposable
     [InlineData("not json")]
     [InlineData("{\"Version\":2,\"ActiveModes\":[],\"PendingEnds\":[],\"SavedSettings\":[]}")]
     [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{\"Version\":1,\"ActiveModes\":null,\"PendingEnds\":[],\"SavedSettings\":[]}")]
+    [InlineData("{\"Version\":1,\"ActiveModes\":[null]}")]
+    [InlineData("{\"Version\":1,\"PendingEnds\":[null]}")]
+    [InlineData("{\"Version\":1,\"SavedSettings\":[null]}")]
+    [InlineData("{\"Version\":1,\"PendingEnds\":[{}]}")]
+    [InlineData("{\"Version\":1,\"SavedSettings\":[{}]}")]
+    [InlineData("{\"Version\":1,\"ActiveModes\":[{\"Mode\":\"a\",\"StartedAt\":\"2026-12-19T10:00:00+00:00\"}]}")]
     public void BadFileIsMovedAsideAndLoadsEmpty(string content)
     {
         Directory.CreateDirectory(_dir);
@@ -114,6 +124,25 @@ public sealed class StateStoreTests : IDisposable
         Assert.StartsWith("state.json.corrupt-", Path.GetFileName(aside));
         Assert.Equal(content, File.ReadAllText(aside));
         Assert.DoesNotContain(':', Path.GetFileName(aside));
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void FailedAsideMoveLoadsEmptyWithoutThrowing()
+    {
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "chmod does not restrict a privileged process");
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(File_, "garbage");
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Empty(new StateStore(_dir).Load().ActiveModes);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Assert.Equal("garbage", File.ReadAllText(File_));
     }
 
     [Fact]
