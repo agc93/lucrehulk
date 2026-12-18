@@ -1,0 +1,20 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/Lucrehulk.Adb/Lucrehulk.Adb.csproj" />
+    <Project Path="src/Lucrehulk.Cli/Lucrehulk.Cli.csproj" />
+    <Project Path="src/Lucrehulk.Core/Lucrehulk.Core.csproj" />
+    <Project Path="src/Lucrehulk.Daemon/Lucrehulk.Daemon.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lucrehulk.Adb.Tests/Lucrehulk.Adb.Tests.csproj" />
+    <Project Path="tests/Lucrehulk.Cli.Tests/Lucrehulk.Cli.Tests.csproj" />
+    <Project Path="tests/Lucrehulk.Core.Tests/Lucrehulk.Core.Tests.csproj" />
+    <Project Path="tests/Lucrehulk.Daemon.Tests/Lucrehulk.Daemon.Tests.csproj" />
+    <Project Path="tests/Lucrehulk.Testing/Lucrehulk.Testing.csproj" />
+  </Folder>
+</Solution>
