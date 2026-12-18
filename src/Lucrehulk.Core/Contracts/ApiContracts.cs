@@ -1,0 +1,35 @@
+using Lucrehulk.Core.Adb;
+
+namespace Lucrehulk.Core.Contracts;
+
+/// <summary>An ad-hoc action on one device. <see cref="Action"/> is one of wake, sleep, launch or key.</summary>
+public sealed record AdHocActionRequest(string Action, string? Key, LaunchRequest? Launch, bool Force);
+
+public sealed record LaunchRequest(string? Component, string? Action, string? Data,
+    Dictionary<string, string>? Extras, bool ForceStop);
+
+/// <summary><see cref="Lease"/> is a positive duration such as <c>30s</c>, <c>5m</c> or <c>1h</c>, or <c>infinite</c>.</summary>
+public sealed record StartModeRequest(string Lease);
+
+public sealed record ErrorResponse(string Code, string Message);
+
+/// <summary>A configured device. <see cref="Mode"/> is the active mode that owns it, if any.</summary>
+public sealed record DeviceInfo(string Name, string Serial, DeviceConnection Connection, string? Mode);
+
+public sealed record StatusResponse(IReadOnlyList<DeviceInfo> Devices, IReadOnlyList<ModeStatus> Modes);
+
+/// <summary>The error codes of <see cref="ErrorResponse"/>.</summary>
+public static class ErrorCodes
+{
+    public const string DeviceInMode = "device_in_mode";
+    public const string ModeConflict = "mode_conflict";
+    public const string ModeNotActive = "mode_not_active";
+    public const string UnknownDevice = "unknown_device";
+    public const string UnknownMode = "unknown_mode";
+    public const string UnknownAction = "unknown_action";
+    public const string DeviceUnavailable = "device_unavailable";
+    public const string DeviceError = "device_error";
+    public const string BadRequest = "bad_request";
+    public const string NotFound = "not_found";
+    public const string Internal = "internal";
+}

@@ -5,6 +5,9 @@
     <AssemblyName>lucrehulkd</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Lucrehulk.Core/Lucrehulk.Core.csproj" />
     <ProjectReference Include="../Lucrehulk.Adb/Lucrehulk.Adb.csproj" />
   </ItemGroup>

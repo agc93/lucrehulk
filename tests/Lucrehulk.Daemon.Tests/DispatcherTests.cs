@@ -1,0 +1,353 @@
+using Lucrehulk.Core;
+using Lucrehulk.Core.Adb;
+using Lucrehulk.Core.Contracts;
+using Lucrehulk.Core.Modes;
+using Lucrehulk.Core.Ops;
+using Lucrehulk.Testing;
+
+namespace Lucrehulk.Daemon.Tests;
+
+public sealed class DispatcherTests : IDisposable
+{
+    private readonly TestStack _s = new();
+
+    public void Dispose() => _s.Dispose();
+
+    private static CancellationToken Bounded => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
+
+    private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null, bool force = false) =>
+        new(action, key, launch, force);
+
+    private static async Task<LucrehulkApiException> CodeOf(Task t) => await Assert.ThrowsAsync<LucrehulkApiException>(() => t);
+
+    // ---- ad-hoc actions
+
+    [Fact]
+    public async Task WakeRunsOnTheDevice()
+    {
+        await _s.Dispatcher.RunActionAsync("dash", Req("wake"), Bounded);
+
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
+    }
+
+    [Theory]
+    [InlineData("sleep", null, "KEYCODE_SLEEP")]
+    [InlineData("key", "KEYCODE_HOME", "KEYCODE_HOME")]
+    [InlineData("WAKE", null, "KEYCODE_WAKEUP")]
+    public async Task OtherActionsRun(string action, string? key, string expected)
+    {
+        await _s.Dispatcher.RunActionAsync("dash", Req(action, key), Bounded);
+
+        Assert.Equal(1, TestStack.Count(_s.Dash, expected));
+    }
+
+    [Fact]
+    public async Task LaunchRuns()
+    {
+        var launch = new LaunchRequest("com.example.app/.Main", null, null, null, false);
+
+        await _s.Dispatcher.RunActionAsync("dash", Req("launch", launch: launch), Bounded);
+
+        Assert.Equal(1, TestStack.Count(_s.Dash, "am start -n com.example.app/.Main"));
+    }
+
+    [Fact]
+    public async Task ActionOnADeviceOwnedByAnActiveModeIsRefused()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        var before = _s.Dash.ShellCalls.Count;
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("sleep"), Bounded));
+
+        Assert.Equal("device_in_mode", ex.Code);
+        Assert.Contains("dash", ex.Message);
+        Assert.Equal(before, _s.Dash.ShellCalls.Count);
+        Assert.True(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+    }
+
+    [Fact]
+    public async Task ForceReleasesTheDeviceFromItsModeThenRunsTheAction()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        await _s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), Bounded);
+
+        Assert.False(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_SLEEP"));
+    }
+
+    [Fact]
+    public async Task UnknownDeviceNameIsRejected()
+    {
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("nope", Req("wake"), Bounded));
+
+        Assert.Equal("unknown_device", ex.Code);
+    }
+
+    [Fact]
+    public async Task SerialIsNotADeviceName()
+    {
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("wake"), Bounded));
+
+        Assert.Equal("unknown_device", ex.Code);
+    }
+
+    [Theory]
+    [InlineData(DeviceConnection.Offline)]
+    [InlineData(DeviceConnection.Unauthorized)]
+    public async Task DeviceThatIsNotOnlineIsUnavailableAndNothingIsSent(DeviceConnection connection)
+    {
+        _s.Tracker.Set(TestStack.DashSerial, connection);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("wake"), Bounded));
+
+        Assert.Equal("device_unavailable", ex.Code);
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Fact]
+    public async Task UnavailableDeviceIsNotReleasedByForce()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("sleep", force: true), Bounded));
+
+        Assert.Equal("device_unavailable", ex.Code);
+        Assert.True(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+    }
+
+    [Theory]
+    [InlineData("reboot", null)]
+    [InlineData("", null)]
+    [InlineData("key", null)]
+    [InlineData("key", "KEYCODE_HOME; rm -rf /")]
+    [InlineData("key", "-x")]
+    [InlineData("launch", null)]
+    public async Task BadActionsAreBadRequestsAndNothingIsSent(string action, string? key)
+    {
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req(action, key), Bounded));
+
+        Assert.Equal("bad_request", ex.Code);
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Fact]
+    public async Task NullRequestIsABadRequest()
+    {
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", null!, Bounded));
+
+        Assert.Equal("bad_request", ex.Code);
+    }
+
+    [Fact]
+    public async Task InvalidLaunchValuesAreBadRequestsAndForceDoesNotReleaseFirst()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        var launch = new LaunchRequest("bad component!", null, null, null, false);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("launch", launch: launch, force: true), Bounded));
+
+        Assert.Equal("bad_request", ex.Code);
+        Assert.True(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+    }
+
+    [Fact]
+    public async Task DeviceOperationFailureIsADeviceError()
+    {
+        _s.Dash.OnShell(a => a.Contains("KEYCODE_SLEEP"), new ShellResult(1, "", "boom"));
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("sleep"), Bounded));
+
+        Assert.Equal("device_error", ex.Code);
+        Assert.Contains("KEYCODE_SLEEP", ex.Message);
+    }
+
+    [Fact]
+    public async Task AdHocActionsGoThroughTheDeviceQueueLane()
+    {
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, Bounded);
+
+        var action = _s.Dispatcher.RunActionAsync("dash", Req("wake"), Bounded);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(action.IsCompleted);
+        Assert.Empty(_s.Dash.ShellCalls);
+
+        release.SetResult();
+        await blocker;
+        await action;
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
+    }
+
+    [Fact]
+    public async Task CancellationWhileQueuedSendsNothing()
+    {
+        var release = new TaskCompletionSource();
+        var blocker = _s.Queue.RunAsync(TestStack.DashSerial, async _ => { await release.Task; return 0; }, Bounded);
+        using var cts = new CancellationTokenSource();
+
+        var action = _s.Dispatcher.RunActionAsync("dash", Req("wake"), cts.Token);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => action);
+
+        release.SetResult();
+        await blocker;
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    // ---- modes
+
+    [Theory]
+    [InlineData("0s")]
+    [InlineData("-5s")]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData(null)]
+    [InlineData("10")]
+    [InlineData("9999999999999999999999h")]
+    [InlineData("367d")]
+    public async Task BadLeasesAreBadRequests(string? lease)
+    {
+        var ex = await CodeOf(_s.Dispatcher.StartModeAsync("dash", new StartModeRequest(lease!), Bounded));
+
+        Assert.Equal("bad_request", ex.Code);
+        Assert.False(_s.Supervisor.GetStatus("dash")!.Active);
+    }
+
+    [Fact]
+    public async Task LeaseOverTheCapIsABadRequest()
+    {
+        var ex = await CodeOf(_s.Dispatcher.StartModeAsync("dash", new StartModeRequest("8785h"), Bounded)); // 366 days + 1h
+
+        Assert.Equal("bad_request", ex.Code);
+    }
+
+    [Fact]
+    public async Task LeaseAtTheCapIsAccepted()
+    {
+        var status = await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("8784h"), Bounded);
+
+        Assert.Equal(_s.Time.GetUtcNow() + TimeSpan.FromDays(366), status.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task InfiniteLeaseNeverExpires()
+    {
+        var status = await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        Assert.True(status.Active);
+        Assert.Null(status.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task DurationLeaseExpiresAfterTheDuration()
+    {
+        var status = await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("30s"), Bounded);
+
+        Assert.Equal(_s.Time.GetUtcNow() + TimeSpan.FromSeconds(30), status.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task StartingAnUnknownModeIsRejected()
+    {
+        var ex = await CodeOf(_s.Dispatcher.StartModeAsync("nope", new StartModeRequest("30s"), Bounded));
+
+        Assert.Equal("unknown_mode", ex.Code);
+    }
+
+    [Fact]
+    public async Task ConflictingModeStartIsAModeConflict()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        var ex = await CodeOf(_s.Dispatcher.StartModeAsync("other", new StartModeRequest("infinite"), Bounded));
+
+        Assert.Equal("mode_conflict", ex.Code);
+    }
+
+    [Fact]
+    public async Task StopEndsTheModeAndUnknownModeIsRejected()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        await _s.Dispatcher.StopModeAsync("dash", Bounded);
+
+        Assert.False(_s.Supervisor.GetStatus("dash")!.Active);
+        var ex = await CodeOf(_s.Dispatcher.StopModeAsync("nope", Bounded));
+        Assert.Equal("unknown_mode", ex.Code);
+    }
+
+    [Fact]
+    public async Task NamedActionRunsOnTheModesDevices()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        await _s.Dispatcher.RunModeActionAsync("dash", "next", Bounded);
+
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_DPAD_RIGHT"));
+    }
+
+    [Fact]
+    public async Task NamedActionErrors()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        Assert.Equal("unknown_action", (await CodeOf(_s.Dispatcher.RunModeActionAsync("dash", "nope", Bounded))).Code);
+        Assert.Equal("unknown_mode", (await CodeOf(_s.Dispatcher.RunModeActionAsync("nope", "next", Bounded))).Code);
+        await _s.Dispatcher.StopModeAsync("dash", Bounded);
+        Assert.Equal("mode_not_active", (await CodeOf(_s.Dispatcher.RunModeActionAsync("dash", "next", Bounded))).Code);
+    }
+
+    // ---- recheck
+
+    [Fact]
+    public async Task RecheckOnAnUnknownDeviceIsRejected()
+    {
+        var ex = await CodeOf(_s.Dispatcher.RecheckAsync("nope", Bounded));
+
+        Assert.Equal("unknown_device", ex.Code);
+    }
+
+    [Fact]
+    public async Task RecheckOnADeviceInAnActiveModeChecksAndAppliesOnce()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
+        _s.Dash.Wakefulness = FakeWakefulness.Dozing; // drift
+
+        await _s.Dispatcher.RecheckAsync("dash", Bounded);
+
+        Assert.Equal(2, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
+        Assert.Equal(FakeWakefulness.Awake, _s.Dash.Wakefulness);
+    }
+
+    [Fact]
+    public async Task RecheckOnADeviceOutsideAnyModeDoesNothing()
+    {
+        await _s.Dispatcher.RecheckAsync("dash", Bounded);
+
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    // ---- listing
+
+    [Fact]
+    public async Task DevicesAndStatusReportOwnershipAndConnection()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Tracker.Set(TestStack.PhoneSerial, DeviceConnection.Unauthorized);
+
+        var devices = await _s.Dispatcher.GetDevicesAsync(Bounded);
+
+        Assert.Equal(
+        [
+            new DeviceInfo("dash", TestStack.DashSerial, DeviceConnection.Online, "dash"),
+            new DeviceInfo("phone", TestStack.PhoneSerial, DeviceConnection.Unauthorized, null),
+        ], devices);
+        var status = await _s.Dispatcher.GetStatusAsync(Bounded);
+        Assert.Equal(devices, status.Devices);
+        Assert.Equal(["dash", "other"], status.Modes.Select(m => m.Mode).Order());
+        Assert.True(status.Modes.Single(m => m.Mode == "dash").Active);
+    }
+}
