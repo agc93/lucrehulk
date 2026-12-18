@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using Lucrehulk.Core;
 using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Config;
@@ -63,7 +64,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         {
             throw BadRequest(ex.Message); // validation that only the device layer can do
         }
-        catch (Exception ex) when (Translate(ex) is { } mapped)
+        catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
             throw mapped;
         }
@@ -118,7 +119,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         {
             return await Committed(t => supervisor.StartAsync(mode, lease, t), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Translate(ex) is { } mapped)
+        catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
             throw mapped;
         }
@@ -131,7 +132,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         {
             await Committed(t => supervisor.StopAsync(mode, t), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Translate(ex) is { } mapped)
+        catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
             throw mapped;
         }
@@ -152,7 +153,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         {
             throw NotActive(mode, action); // stopped between the check and the run
         }
-        catch (Exception ex) when (Translate(ex) is { } mapped)
+        catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
             throw mapped;
         }
@@ -166,7 +167,7 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         {
             await Committed(t => supervisor.RecheckAsync(serial, t), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Translate(ex) is { } mapped)
+        catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
             throw mapped;
         }
@@ -253,8 +254,28 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
     private static LucrehulkApiException NotActive(string mode, string action) =>
         new(ErrorCodes.ModeNotActive, $"Mode '{mode}' is not active; start it before running '{action}'.");
 
-    /// <summary>Maps the expected failures of the supervisor and the device layer; null leaves the exception alone.</summary>
-    private static LucrehulkApiException? Translate(Exception ex) => ex switch
+    /// <summary>
+    /// Maps the expected failures of the supervisor, the device layer and the adb client; null leaves the exception
+    /// alone (an unexpected failure, answered as a generic internal error). The message passed on is the exception's
+    /// own, never more.
+    /// </summary>
+    /// <remarks>
+    /// The adb server gone or the connection to it broken (<see cref="SocketException"/>, <see cref="IOException"/>
+    /// including <see cref="EndOfStreamException"/>) is <see cref="ErrorCodes.DeviceUnavailable"/>, like an unavailable
+    /// device. A refused or malformed adb reply (<see cref="AdbException"/>) and a timeout (<see cref="TimeoutException"/>,
+    /// or an <see cref="OperationCanceledException"/> neither the caller nor the daemon asked for: the client's request
+    /// timeout) are <see cref="ErrorCodes.DeviceError"/>. A cancellation because the daemon is stopping is
+    /// <see cref="ErrorCodes.DaemonUnavailable"/>; one of the caller's own is left alone. Several device failures at once
+    /// (an <see cref="AggregateException"/>) are unavailable when every one is, a device error when they are mapped but
+    /// mixed, and unexpected if any one is.
+    /// </remarks>
+    private LucrehulkApiException? Translate(Exception ex, CancellationToken ct) => ex switch
+    {
+        AggregateException { InnerExceptions: var inner } => TranslateAll(inner, ct),
+        _ => TranslateOne(ex, ct),
+    };
+
+    private LucrehulkApiException? TranslateOne(Exception ex, CancellationToken ct) => ex switch
     {
         LucrehulkApiException api => api,
         ModeNotActiveException e => new(ErrorCodes.ModeNotActive, e.Message),
@@ -263,10 +284,23 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
         ModeConflictException e => new(ErrorCodes.ModeConflict, e.Message),
         AdbDeviceUnavailableException e => new(ErrorCodes.DeviceUnavailable, e.Message),
         DeviceOperationException e => new(ErrorCodes.DeviceError, e.Message),
-        AggregateException { InnerExceptions: var inner } when inner.All(i => i is DeviceOperationException) =>
-            new(ErrorCodes.DeviceError, string.Join("; ", inner.Select(i => i.Message))),
+        SocketException or IOException => new(ErrorCodes.DeviceUnavailable, $"The adb server cannot be reached: {ex.Message}"),
+        AdbException e => new(ErrorCodes.DeviceError, e.Message),
+        TimeoutException e => new(ErrorCodes.DeviceError, e.Message),
+        OperationCanceledException when ct.IsCancellationRequested => null, // the caller went away
+        OperationCanceledException when lifetime.IsCancellationRequested =>
+            new(ErrorCodes.DaemonUnavailable, "The daemon is stopping."),
+        OperationCanceledException => new(ErrorCodes.DeviceError, "The device or the adb server did not respond in time."),
         _ => null,
     };
+
+    private LucrehulkApiException? TranslateAll(IReadOnlyCollection<Exception> inner, CancellationToken ct)
+    {
+        var mapped = inner.Select(e => TranslateOne(e, ct)).ToList();
+        if (mapped.Count == 0 || mapped.Any(m => m is null)) return null;
+        var code = mapped.All(m => m!.Code == ErrorCodes.DeviceUnavailable) ? ErrorCodes.DeviceUnavailable : ErrorCodes.DeviceError;
+        return new(code, string.Join("; ", mapped.Select(m => m!.Message)));
+    }
 
     private sealed class RejectingDevice : IAdbDevice
     {

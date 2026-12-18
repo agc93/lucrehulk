@@ -163,6 +163,108 @@ public sealed class DispatcherTests : IDisposable
         Assert.Contains("KEYCODE_SLEEP", ex.Message);
     }
 
+    // ---- transport failures of the real client
+
+    private static Exception Failure(string kind) => kind switch
+    {
+        "socket" => new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused),
+        "io" => new IOException("Unable to read data from the transport connection: Connection reset by peer."),
+        "eof" => new EndOfStreamException("adb server closed the connection mid-reply"),
+        "unavailable" => new AdbDeviceUnavailableException("device 'DASH1' not found"),
+        "adb" => new AdbException("unexpected reply from adb server: WHAT"),
+        "timeout" => new TimeoutException("adb shell command did not finish within 120s"),
+        "request-timeout" => new TaskCanceledException("The operation was canceled."),
+        "device" => new DeviceOperationException("input keyevent KEYCODE_WAKEUP failed (exit 1): boom"),
+        _ => new NotSupportedException("/secret/path unexpected"),
+    };
+
+    private Dispatcher DispatcherOver(Func<string, Exception?> failure) => DispatcherWithLifetime(failure, CancellationToken.None);
+
+    private Dispatcher DispatcherWithLifetime(Func<string, Exception?> failure, CancellationToken lifetime) =>
+        new(_s.Options, _s.Supervisor, _s.Tracker, new ThrowingAdbServer(_s.Fake, failure), new DeviceOps(), _s.Queue,
+            _s.Time, lifetime);
+
+    [Theory]
+    [InlineData("socket", "device_unavailable")]
+    [InlineData("io", "device_unavailable")]
+    [InlineData("eof", "device_unavailable")]
+    [InlineData("unavailable", "device_unavailable")]
+    [InlineData("adb", "device_error")]
+    [InlineData("timeout", "device_error")]
+    [InlineData("request-timeout", "device_error")]
+    [InlineData("device", "device_error")]
+    public async Task TransportFailuresOfAnAdHocActionAreMapped(string kind, string code)
+    {
+        var expected = Failure(kind);
+        var d = DispatcherOver(_ => expected);
+
+        var ex = await CodeOf(d.RunActionAsync("dash", Req("wake"), Bounded));
+
+        Assert.Equal(code, ex.Code);
+        if (kind != "request-timeout") Assert.Contains(expected.Message, ex.Message);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedFailureIsNotMapped()
+    {
+        var d = DispatcherOver(_ => Failure("other"));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => d.RunActionAsync("dash", Req("wake"), Bounded));
+    }
+
+    [Fact]
+    public async Task ACancellationWhileTheDaemonStopsIsDaemonUnavailable()
+    {
+        using var lifetime = new CancellationTokenSource();
+        await lifetime.CancelAsync();
+        var d = DispatcherWithLifetime(_ => new OperationCanceledException(lifetime.Token), lifetime.Token);
+
+        var ex = await CodeOf(d.RunActionAsync("dash", Req("wake"), Bounded));
+
+        Assert.Equal("daemon_unavailable", ex.Code);
+    }
+
+    [Theory]
+    [InlineData("unavailable", "socket", "device_unavailable")]
+    [InlineData("unavailable", "eof", "device_unavailable")]
+    [InlineData("unavailable", "device", "device_error")]
+    [InlineData("timeout", "adb", "device_error")]
+    [InlineData("device", "device", "device_error")]
+    public async Task NamedActionFailuresOnSeveralDevicesMapByTheirKinds(string dash, string phone, string code)
+    {
+        _s.Options.Modes["other"].Actions["home"] = new Lucrehulk.Core.Config.ActionEntry { Key = "KEYCODE_HOME" };
+        var failing = false;
+        var server = new ThrowingAdbServer(_s.Fake, serial => !Volatile.Read(ref failing) ? null
+            : Failure(serial == TestStack.DashSerial ? dash : phone));
+        var queue = new DeviceQueue();
+        using var sup = new Lucrehulk.Daemon.Modes.ModeSupervisor(_s.Options, server, _s.Tracker, new DeviceOps(), queue,
+            _s.Store, new PersistedState(), _s.Time);
+        var d = new Dispatcher(_s.Options, sup, _s.Tracker, server, new DeviceOps(), queue, _s.Time);
+        await d.StartModeAsync("other", new StartModeRequest("infinite"), Bounded);
+        Volatile.Write(ref failing, true);
+
+        var ex = await CodeOf(d.RunModeActionAsync("other", "home", Bounded));
+
+        Assert.Equal(code, ex.Code);
+    }
+
+    [Fact]
+    public async Task NamedActionWithAnUnexpectedFailureAmongOthersIsNotMapped()
+    {
+        _s.Options.Modes["other"].Actions["home"] = new Lucrehulk.Core.Config.ActionEntry { Key = "KEYCODE_HOME" };
+        var failing = false;
+        var server = new ThrowingAdbServer(_s.Fake, serial => !Volatile.Read(ref failing) ? null
+            : Failure(serial == TestStack.DashSerial ? "other" : "device"));
+        var queue = new DeviceQueue();
+        using var sup = new Lucrehulk.Daemon.Modes.ModeSupervisor(_s.Options, server, _s.Tracker, new DeviceOps(), queue,
+            _s.Store, new PersistedState(), _s.Time);
+        var d = new Dispatcher(_s.Options, sup, _s.Tracker, server, new DeviceOps(), queue, _s.Time);
+        await d.StartModeAsync("other", new StartModeRequest("infinite"), Bounded);
+        Volatile.Write(ref failing, true);
+
+        await Assert.ThrowsAsync<AggregateException>(() => d.RunModeActionAsync("other", "home", Bounded));
+    }
+
     [Fact]
     public async Task AdHocActionsGoThroughTheDeviceQueueLane()
     {

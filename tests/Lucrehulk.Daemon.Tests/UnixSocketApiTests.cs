@@ -207,6 +207,30 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
         Assert.Equal("device_error", (await ErrorOf(r)).Code);
     }
 
+    [Theory]
+    [InlineData("refused", HttpStatusCode.ServiceUnavailable, "device_unavailable")]
+    [InlineData("adb", HttpStatusCode.BadGateway, "device_error")]
+    [InlineData("timeout", HttpStatusCode.BadGateway, "device_error")]
+    public async Task AdbTransportFailuresAreNotInternalErrors(string kind, HttpStatusCode status, string code)
+    {
+        Exception failure = kind switch
+        {
+            "refused" => new SocketException((int)SocketError.ConnectionRefused),
+            "adb" => new AdbException("unexpected reply from adb server"),
+            _ => new TimeoutException("adb shell command did not finish within 120s"),
+        };
+        var path = Path.Combine(_root, "run3", "x.sock");
+        var dispatcher = new Dispatcher(_s.Options, _s.Supervisor, _s.Tracker, new ThrowingAdbServer(_s.Fake, _ => failure),
+            new(), _s.Queue, _s.Time);
+        await StartAsync(dispatcher, path);
+        using var http = ClientFor(path);
+
+        var r = await http.PostAsync("v1/devices/dash/actions", Body("""{"action":"wake"}"""), TestContext.Current.CancellationToken);
+
+        Assert.Equal(status, r.StatusCode);
+        Assert.Equal(code, (await ErrorOf(r)).Code);
+    }
+
     [Fact]
     public async Task UnexpectedFailureIsAGeneric500WithoutLeaks()
     {
@@ -412,6 +436,6 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
         public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public IAdbDevice GetDevice(string serial) => throw new IOException("/secret/path/ThrowingServer failed");
+        public IAdbDevice GetDevice(string serial) => throw new NotSupportedException("/secret/path/ThrowingServer failed");
     }
 }
