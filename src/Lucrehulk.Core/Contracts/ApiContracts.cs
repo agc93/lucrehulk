@@ -31,5 +31,8 @@ public static class ErrorCodes
     public const string DeviceError = "device_error";
     public const string BadRequest = "bad_request";
     public const string NotFound = "not_found";
+
+    /// <summary>The daemon is stopping, or did not finish starting, so it is not taking requests.</summary>
+    public const string DaemonUnavailable = "daemon_unavailable";
     public const string Internal = "internal";
 }

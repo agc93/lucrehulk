@@ -40,6 +40,9 @@ public sealed class UnixSocketApi : IAsyncDisposable
     private const UnixFileMode DirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private const UnixFileMode SocketMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
+    /// <summary>How long a stop waits for in-flight requests before aborting their connections.</summary>
+    internal static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(2);
+
     private static readonly JsonSerializerOptions Json = LucrehulkJson.Options;
 
     private readonly WebApplication _app;
@@ -57,8 +60,19 @@ public sealed class UnixSocketApi : IAsyncDisposable
     public IReadOnlyCollection<string> Addresses => [.. _app.Urls];
 
     /// <exception cref="InvalidOperationException">Another daemon is already listening on <paramref name="socketPath"/>.</exception>
+    public static Task<UnixSocketApi> StartAsync(Dispatcher dispatcher, string socketPath,
+        ILoggerFactory? loggerFactory, CancellationToken ct) =>
+        StartAsync(dispatcher, socketPath, loggerFactory, ready: null, ct);
+
+    /// <summary>
+    /// As <see cref="StartAsync(Dispatcher, string, ILoggerFactory, CancellationToken)"/>, but requests are accepted
+    /// and then held until <paramref name="ready"/> completes. The socket is claimed at once (so a second daemon is
+    /// refused) while the daemon finishes starting. If <paramref name="ready"/> fails or is cancelled, held and later
+    /// requests are answered 503 <see cref="ErrorCodes.DaemonUnavailable"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Another daemon is already listening on <paramref name="socketPath"/>.</exception>
     public static async Task<UnixSocketApi> StartAsync(Dispatcher dispatcher, string socketPath,
-        ILoggerFactory? loggerFactory, CancellationToken ct)
+        ILoggerFactory? loggerFactory, Task? ready, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentException.ThrowIfNullOrEmpty(socketPath);
@@ -74,10 +88,15 @@ public sealed class UnixSocketApi : IAsyncDisposable
         });
         builder.Logging.ClearProviders();
         if (loggerFactory is not null) builder.Services.AddSingleton(loggerFactory);
+        // The owner of this object decides when it stops: no signal handling or console status messages of its own.
+        builder.Services.AddSingleton<IHostLifetime, OwnedLifetime>();
+        // In-flight requests get a short grace on stop, then their connections are aborted.
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = StopGrace);
 
         var app = builder.Build();
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger<UnixSocketApi>();
         app.Use((ctx, next) => ErrorMiddleware(ctx, next, logger));
+        if (ready is not null) app.Use((ctx, next) => WaitUntilReady(ctx, next, ready));
         MapRoutes(app, dispatcher);
 
         try
@@ -144,6 +163,23 @@ public sealed class UnixSocketApi : IAsyncDisposable
         });
     }
 
+    private static async Task WaitUntilReady(HttpContext ctx, RequestDelegate next, Task ready)
+    {
+        if (!ready.IsCompletedSuccessfully)
+        {
+            try
+            {
+                await ready.WaitAsync(ctx.RequestAborted).ConfigureAwait(false);
+            }
+            catch (Exception) when (!ctx.RequestAborted.IsCancellationRequested)
+            {
+                throw new LucrehulkApiException(ErrorCodes.DaemonUnavailable,
+                    "The daemon is stopping or did not finish starting.");
+            }
+        }
+        await next(ctx).ConfigureAwait(false);
+    }
+
     private static IResult Ok<T>(T value) => Results.Text(JsonSerializer.Serialize(value, Json), "application/json");
 
     private static async Task<T> ReadBodyAsync<T>(HttpContext c) where T : class
@@ -193,7 +229,7 @@ public sealed class UnixSocketApi : IAsyncDisposable
     {
         ErrorCodes.DeviceInMode or ErrorCodes.ModeConflict or ErrorCodes.ModeNotActive => 409,
         ErrorCodes.UnknownDevice or ErrorCodes.UnknownMode or ErrorCodes.UnknownAction or ErrorCodes.NotFound => 404,
-        ErrorCodes.DeviceUnavailable => 503,
+        ErrorCodes.DeviceUnavailable or ErrorCodes.DaemonUnavailable => 503,
         ErrorCodes.DeviceError => 502,
         ErrorCodes.BadRequest => 400,
         _ => 500,
@@ -207,7 +243,13 @@ public sealed class UnixSocketApi : IAsyncDisposable
         await ctx.Response.WriteAsJsonAsync(new ErrorResponse(code, message), Json, ctx.RequestAborted).ConfigureAwait(false);
     }
 
-    private static void PrepareSocketPath(string socketPath)
+    /// <summary>
+    /// Creates (or tightens) the socket's directory and removes a stale socket file. Also called by the daemon host
+    /// before anything else starts, so a second daemon fails fast.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Another daemon is listening on <paramref name="socketPath"/>, or
+    /// that cannot be determined.</exception>
+    internal static void PrepareSocketPath(string socketPath)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(socketPath))
             ?? throw new ArgumentException("The socket path has no directory.", nameof(socketPath));
@@ -256,5 +298,12 @@ public sealed class UnixSocketApi : IAsyncDisposable
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    private sealed class OwnedLifetime : IHostLifetime
+    {
+        public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

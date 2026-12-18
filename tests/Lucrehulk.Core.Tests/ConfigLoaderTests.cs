@@ -185,4 +185,29 @@ public sealed class ConfigLoaderTests : IDisposable
 
         Assert.Equal(7000, o.Adb.Port);
     }
+
+    [Fact]
+    public void Load_FromAnExplicitDirectory_IgnoresXdgConfigHome()
+    {
+        Write("a.toml", "[adb]\nport = 1111\n");
+        var other = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "a.toml"), "[adb]\nport = 2222\n");
+
+        Assert.Equal(2222, ConfigLoader.Load(other).Adb.Port);
+        Assert.Equal(5037, ConfigLoader.Load(Path.Combine(_root, "missing")).Adb.Port);
+    }
+
+    [Theory]
+    [InlineData("bad.toml", "[devices.ddu\nserial = 1")]
+    [InlineData("bad.json", "{ \"devices\": { ")]
+    [InlineData("bad.yaml", "devices: [\n  - :")]
+    public void Load_MalformedFile_ThrowsInvalidDataNamingTheFile(string name, string content)
+    {
+        Write(name, content);
+
+        var ex = Assert.Throws<InvalidDataException>(() => ConfigLoader.Load(new LucrehulkPaths()));
+
+        Assert.Contains(Path.Combine(_root, "lucrehulk", name), ex.Message);
+    }
 }

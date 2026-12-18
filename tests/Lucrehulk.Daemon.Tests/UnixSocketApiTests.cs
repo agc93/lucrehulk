@@ -352,6 +352,43 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RequestsWaitForReadinessAndGet503WhenItIsAbandoned()
+    {
+        var path = Path.Combine(SocketDir, "gated.sock");
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = await UnixSocketApi.StartAsync(_s.Dispatcher, path, NullLoggerFactory.Instance, ready.Task,
+            TestContext.Current.CancellationToken);
+        _toDispose.Add(api);
+        using var http = ClientFor(path);
+
+        var waiting = http.GetAsync("v1/devices", TestContext.Current.CancellationToken);
+        await Task.WhenAny(waiting, Task.Delay(300, TestContext.Current.CancellationToken));
+        Assert.False(waiting.IsCompleted);
+        ready.SetCanceled(TestContext.Current.CancellationToken);
+
+        using var r = await waiting;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, r.StatusCode);
+        Assert.Equal(ErrorCodes.DaemonUnavailable, (await ErrorOf(r)).Code);
+    }
+
+    [Fact]
+    public async Task RequestsRunOnceReady()
+    {
+        var path = Path.Combine(SocketDir, "gated.sock");
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = await UnixSocketApi.StartAsync(_s.Dispatcher, path, NullLoggerFactory.Instance, ready.Task,
+            TestContext.Current.CancellationToken);
+        _toDispose.Add(api);
+        using var http = ClientFor(path);
+
+        var waiting = http.GetAsync("v1/devices", TestContext.Current.CancellationToken);
+        ready.SetResult();
+
+        using var r = await waiting;
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+    }
+
+    [Fact]
     public async Task StopRemovesTheSocket()
     {
         await _api.DisposeAsync();

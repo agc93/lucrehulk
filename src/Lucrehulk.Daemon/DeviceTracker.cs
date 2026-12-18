@@ -42,6 +42,7 @@ public sealed class DeviceTracker : BackgroundService, IDeviceTracker
     private readonly Dictionary<string, DeviceState> _devices = [];
     private readonly Channel<DeviceEvent> _events = Channel.CreateUnbounded<DeviceEvent>(
         new UnboundedChannelOptions { SingleReader = true });
+    private readonly TaskCompletionSource _initialSnapshot = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationToken _stopping;
 
     public DeviceTracker(IAdbServer server, AdbServerConnector connector, TimeProvider time,
@@ -65,6 +66,26 @@ public sealed class DeviceTracker : BackgroundService, IDeviceTracker
     public IReadOnlyDictionary<string, DeviceConnection> Snapshot()
     {
         lock (_gate) return _devices.ToDictionary(kv => kv.Key, kv => kv.Value.Connection);
+    }
+
+    /// <summary>
+    /// Waits until the first device list from the adb server has been applied, so <see cref="GetConnection"/> reflects
+    /// the devices actually attached. An empty list from the server counts; the empty list assumed while the server is
+    /// unreachable does not. Returns true once that has happened (at once if it already has), or false when
+    /// <paramref name="timeout"/> passes first on the tracker's <see cref="TimeProvider"/>.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
+    public async Task<bool> WaitForInitialSnapshotAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            await _initialSnapshot.Task.WaitAsync(timeout, _time, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -132,6 +153,7 @@ public sealed class DeviceTracker : BackgroundService, IDeviceTracker
                 // The first list after (re)subscribing re-announces every Online device: rules died with the server.
                 ApplyList(list, force: !received);
                 received = true;
+                _initialSnapshot.TrySetResult();
             }
         }
         finally

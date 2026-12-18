@@ -279,6 +279,61 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
         Assert.False(_tracker.ExecuteTask.IsCompleted);
     }
 
+    // ---- Initial snapshot ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Initial_snapshot_wait_completes_once_the_first_list_is_applied()
+    {
+        _server.AddDevice("S1");
+        var tracker = await StartAsync();
+
+        Assert.True(await tracker.WaitForInitialSnapshotAsync(TimeSpan.FromSeconds(10), Bounded));
+        Assert.Equal(DeviceConnection.Online, tracker.GetConnection("S1"));
+        // Already delivered: later waits return straight away, even with no time left.
+        Assert.True(await tracker.WaitForInitialSnapshotAsync(TimeSpan.Zero, Bounded));
+    }
+
+    [Fact]
+    public async Task Initial_snapshot_wait_counts_an_empty_device_list()
+    {
+        var tracker = await StartAsync();
+
+        Assert.True(await tracker.WaitForInitialSnapshotAsync(TimeSpan.FromSeconds(10), Bounded));
+    }
+
+    [Fact]
+    public async Task Initial_snapshot_wait_times_out_on_the_time_provider_while_the_server_is_down_then_recovers()
+    {
+        _server.AddDevice("S1");
+        _server.Reachable = false;
+        var tracker = await StartAsync();
+
+        var wait = tracker.WaitForInitialSnapshotAsync(TimeSpan.FromSeconds(10), Bounded);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.False(wait.IsCompleted); // no fake time has passed
+        _time.Advance(TimeSpan.FromSeconds(10));
+        Assert.False(await wait.WaitAsync(Bounded)); // the unreachable path's empty list is not a snapshot
+
+        _server.Reachable = true;
+        var later = tracker.WaitForInitialSnapshotAsync(TimeSpan.FromMinutes(10), Bounded);
+        await AdvanceUntilAsync(() => later.IsCompleted);
+        Assert.True(await later);
+        Assert.Equal(DeviceConnection.Online, tracker.GetConnection("S1"));
+    }
+
+    [Fact]
+    public async Task Initial_snapshot_wait_honours_cancellation()
+    {
+        _server.Reachable = false;
+        var tracker = await StartAsync();
+        using var cts = new CancellationTokenSource();
+
+        var wait = tracker.WaitForInitialSnapshotAsync(TimeSpan.FromSeconds(10), cts.Token);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
+
     [Fact]
     public async Task Throwing_handler_does_not_kill_the_tracker()
     {
