@@ -106,7 +106,9 @@ public sealed class AdbServerConnectorTests
 
     [Theory]
     [InlineData("adb", "kill-server")]
-    [InlineData("sh", "-c", "kill-server")]
+    [InlineData("sh", "-c", "adb kill-server")]
+    [InlineData("bash", "-lc", "adb kill-server && adb start-server")]
+    [InlineData("adb", "KILL-SERVER")]
     public async Task ConfiguredKillServer_IsRejected_NeverRun(params string[] argv)
     {
         var runner = new FakeRunner(_ => 0);
@@ -114,6 +116,21 @@ public sealed class AdbServerConnectorTests
         Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
         Assert.Empty(runner.Runs);
         Assert.Contains("kill-server", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task OrdinaryStartServerArgs_AreNotRejected()
+    {
+        var runner = new FakeRunner(_ => 0);
+        var server = new FakeAdbServer { Reachable = false };
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, time);
+        var task = c.TryEnsureReachableAsync(CancellationToken.None);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        server.Reachable = true;
+        Assert.True(await Drive(task, time));
+        Assert.Single(runner.Runs);
+        Assert.Null(c.LastFailure);
     }
 
     [Fact]
@@ -158,6 +175,15 @@ public sealed class ProcessRunnerTests
     public async Task NonexistentBinary_ReturnsMinusOne()
     {
         Assert.Equal(-1, await new ProcessRunner().RunAsync(["/nonexistent/lucrehulk-no-such-binary"], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ChildOutlivingParent_DoesNotBlockRunner()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var exit = await new ProcessRunner().RunAsync(["sh", "-c", "sleep 3 & exit 0"], CancellationToken.None);
+        Assert.Equal(0, exit);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
     }
 
     [Fact]

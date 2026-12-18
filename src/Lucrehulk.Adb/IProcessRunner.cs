@@ -10,7 +10,7 @@ public interface IProcessRunner
 }
 
 /// <summary>
-/// Runs a process directly from an argument list (no shell). Output is discarded. A binary that cannot be
+/// Runs a process directly from an argument list (no shell). Stdout/stderr are inherited (not redirected) so a daemonizing child cannot block the wait; stdin is closed. A binary that cannot be
 /// started returns <see cref="StartFailed"/> (-1) rather than throwing. Cancellation kills the process and
 /// throws <see cref="OperationCanceledException"/>.
 /// </summary>
@@ -25,8 +25,6 @@ public sealed class ProcessRunner : IProcessRunner
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             RedirectStandardInput = true,
         };
         foreach (var a in argv.Skip(1)) psi.ArgumentList.Add(a);
@@ -42,9 +40,6 @@ public sealed class ProcessRunner : IProcessRunner
         }
 
         process.StandardInput.Close();
-        var drain = Task.WhenAll(
-            process.StandardOutput.ReadToEndAsync(CancellationToken.None),
-            process.StandardError.ReadToEndAsync(CancellationToken.None));
         try
         {
             await process.WaitForExitAsync(ct);
@@ -54,7 +49,6 @@ public sealed class ProcessRunner : IProcessRunner
             try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             throw;
         }
-        await drain;
         return process.ExitCode;
     }
 }

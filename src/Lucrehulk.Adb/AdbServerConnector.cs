@@ -6,7 +6,7 @@ namespace Lucrehulk.Adb;
 /// <summary>
 /// Makes sure an adb server is reachable. External mode (no <c>StartCommand</c>) only probes. Command mode runs
 /// the configured argv once when the probe fails, then re-probes until reachable or a 10s timeout.
-/// Never kills or restarts a server: configured argv containing <c>kill-server</c> is refused.
+/// Never kills or restarts a server: configured argv containing <c>kill-server</c> is refused (an ordinal, case-insensitive substring check over each element; a heuristic safeguard, not a sandbox).
 /// </summary>
 public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IProcessRunner runner, TimeProvider time)
 {
@@ -24,7 +24,7 @@ public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IP
         var argv = options.StartCommand;
         if (argv is not { Length: > 0 }) return false;
 
-        if (argv.Contains("kill-server", StringComparer.Ordinal))
+        if (argv.Any(a => a.Contains("kill-server", StringComparison.OrdinalIgnoreCase)))
         {
             LastFailure = "refusing to run start_command containing 'kill-server'";
             return false;
