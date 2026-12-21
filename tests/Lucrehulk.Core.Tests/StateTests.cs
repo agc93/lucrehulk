@@ -118,11 +118,63 @@ public sealed class StateTests
         _device.FocusedComponent = "pkg/pkg.Main";
         Assert.True(await Create(Foreground("pkg/.Main")).CheckAsync(_device, Ct));
 
-        _device.AddKnownComponent("pkg/.Other");
         _device.FocusedComponent = "pkg/.Other";
-        Assert.True(await Create(Foreground("pkg/pkg.Other")).CheckAsync(_device, Ct));
-        Assert.False(await Create(Foreground("pkg/pkg.Main")).CheckAsync(_device, Ct));
+        Assert.True(await Create(Focused("pkg/pkg.Other")).CheckAsync(_device, Ct));
+        Assert.False(await Create(Focused("pkg/pkg.Main")).CheckAsync(_device, Ct));
     }
+
+    private static StateEntry Focused(string focus, string component = "pkg/.Main") =>
+        new() { State = "foreground", Launch = new LaunchOptions { Component = component }, Focus = focus };
+
+    // Real output from a rig: the app launched through .MainActivity hands over to .DashActivity.
+    [Fact]
+    public async Task Foreground_AnotherActivityOfTheLaunchedPackage_IsSatisfied()
+    {
+        _device.FocusedComponent = "com.simhub.client/com.simhub.client.DashActivity";
+        Assert.True(await Create(Foreground("com.simhub.client/.MainActivity")).CheckAsync(_device, Ct));
+    }
+
+    [Theory]
+    [InlineData("com.ss.squarehome2/com.ss.squarehome2.MainActivity")]
+    [InlineData("com.simhub.client.other/.MainActivity")]
+    [InlineData("com.simhub/.MainActivity")]
+    [InlineData("NotificationShade")]
+    public async Task Foreground_AnotherPackage_IsNotSatisfied(string focused)
+    {
+        _device.FocusedComponent = focused;
+        Assert.False(await Create(Foreground("com.simhub.client/.MainActivity")).CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Foreground_FocusActivity_RequiresThatActivity()
+    {
+        var s = Create(Focused("com.simhub.client/.DashActivity", "com.simhub.client/.MainActivity"));
+        _device.FocusedComponent = "com.simhub.client/.MainActivity";
+        Assert.False(await s.CheckAsync(_device, Ct));
+        _device.FocusedComponent = "com.simhub.client/com.simhub.client.DashActivity";
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Foreground_FocusPackage_MakesAnActionOnlyLaunchCheckable()
+    {
+        var s = Create(new StateEntry
+        {
+            State = "foreground",
+            Launch = new LaunchOptions { Action = "android.intent.action.VIEW", Data = "http://x/y" },
+            Focus = "org.mozilla.firefox",
+        });
+        Assert.False(await s.CheckAsync(_device, Ct));
+        _device.FocusedComponent = "org.mozilla.firefox/.App";
+        Assert.True(await s.CheckAsync(_device, Ct));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("-S")]
+    [InlineData("a b/c")]
+    public void Foreground_InvalidFocus_IsRejected(string focus) =>
+        Assert.Contains("focus", Assert.Throws<ArgumentException>(() => Create(Focused(focus))).Message);
 
     [Fact]
     public async Task Foreground_ActionOnly_NeverSatisfied_AlwaysLaunches()

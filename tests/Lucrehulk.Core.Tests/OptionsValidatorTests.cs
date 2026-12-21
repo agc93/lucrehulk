@@ -197,6 +197,11 @@ public sealed class OptionsValidatorTests
             ValidateKeep(new StateEntry { State = "foreground", Launch = new LaunchOptions { Component = component, Action = action } }));
 
     [Fact]
+    public void Validate_BadFocus_NamesKeyPath() =>
+        Assert.Equal(["modes:ddu:keep:0:focus: Invalid focus 'a b'."],
+            ValidateKeep(new StateEntry { State = "foreground", Launch = new LaunchOptions { Component = "a.b/.C" }, Focus = "a b" }));
+
+    [Fact]
     public void Validate_BadExtraKey_NamesKeyPath() =>
         Assert.Equal(["modes:ddu:keep:0:launch: Invalid extra key '-x'."],
             ValidateKeep(new StateEntry
