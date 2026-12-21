@@ -1,0 +1,1 @@
+  mCurrentFocus=Window{4fe487 u0 com.android.dreams.basic/android.service.dreams.DreamActivity}

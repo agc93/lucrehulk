@@ -1,0 +1,36 @@
+# lucrehulk udev example: ask the daemon to re-check a device the moment it is plugged in or out.
+#
+# OPTIONAL and UNTESTED. Read this before using it.
+#
+#   * Polling is the default and is enough for most setups. The daemon already watches the adb
+#     server's device list and re-checks active modes every check_interval (10s by default), so
+#     a device that comes back is picked up without any udev rule. Only add this if you want
+#     the re-check to happen sooner than that.
+#   * This file has not been tested. Verify each step below on your own machine.
+#   * udev RUN commands execute as root, outside your login session. The lucrehulk socket lives
+#     in your runtime directory ($XDG_RUNTIME_DIR/lucrehulk/lucrehulk.sock, normally
+#     /run/user/<uid>/lucrehulk/lucrehulk.sock, mode 0700, owned by you), so a plain
+#     `lucrehulk recheck` from RUN cannot find it. The rule below sets XDG_RUNTIME_DIR for the
+#     command and runs it as your user through systemd-run (--no-block so udev does not wait).
+#     `--machine=<user>@.host` would be an alternative that runs it inside the user's systemd
+#     instance; it needs the user manager to be running (lingering or logged in).
+#   * udev only knows the USB serial, and `lucrehulk recheck` takes the configured device NAME
+#     (the key under [devices.*] in the configuration), so write one rule per device.
+#   * A recheck changes nothing on a device that is not in an active mode.
+#
+# Replace the serial (ATTRS{serial}), the user (youruser here), the uid (1000 here) and the path
+# to lucrehulk, then:
+#   sudo install -m644 99-lucrehulk.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#
+# Watch what it does with:  udevadm monitor --udev --property   and   journalctl -f
+#
+# "add" fires when the phone enumerates. The adb server needs a moment to see it and the
+# phone may still show as unauthorized; the daemon retries on its own interval, so a
+# recheck that comes too early is harmless.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTRS{serial}=="ABCDEF123456", \
+  RUN+="/usr/bin/systemd-run --no-block --uid=youruser --setenv=XDG_RUNTIME_DIR=/run/user/1000 /home/youruser/.local/bin/lucrehulk recheck phone-a"
+
+# "remove" events no longer carry ATTRS, so match the serial that udev kept in the environment.
+ACTION=="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_SERIAL_SHORT}=="ABCDEF123456", \
+  RUN+="/usr/bin/systemd-run --no-block --uid=youruser --setenv=XDG_RUNTIME_DIR=/run/user/1000 /home/youruser/.local/bin/lucrehulk recheck phone-a"

@@ -1,0 +1,37 @@
+# User unit for the lucrehulk daemon.
+#
+# Install:
+#   dotnet publish src/Lucrehulk.Daemon -c Release -o ~/.local/lib/lucrehulk/daemon
+#   ln -s ~/.local/lib/lucrehulk/daemon/lucrehulkd ~/.local/bin/lucrehulkd
+#   install -Dm644 lucrehulkd.service ~/.config/systemd/user/lucrehulkd.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now lucrehulkd
+#
+# The published output is a folder, not a single file: keep the files together and link to the
+# executable, as above, rather than copying it alone. Adjust ExecStart if you install elsewhere.
+#
+# The Wants=/After= lines refer to the optional lucrehulk-adb.service. If that unit is not
+# installed they do nothing.
+[Unit]
+Description=lucrehulk daemon (keeps Android devices in their configured modes)
+Wants=lucrehulk-adb.service
+After=lucrehulk-adb.service
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/lucrehulkd
+Restart=on-failure
+RestartSec=2
+
+# If adb.start_command starts an adb installed on the host, that server runs in this unit's
+# control group and is killed by `systemctl --user stop/restart lucrehulkd` (with it go all
+# adb reverse/forward rules). Prefer lucrehulk-adb.service for a host adb, or uncomment this so
+# only lucrehulkd itself is stopped (reasoned from systemd's defaults, not verified):
+# KillMode=process
+
+# Exit code 1 means the configuration is invalid and 2 means the environment is wrong (no
+# XDG_RUNTIME_DIR, another daemon running). Restarting cannot fix either, so do not retry.
+RestartPreventExitStatus=1 2
+
+[Install]
+WantedBy=default.target
