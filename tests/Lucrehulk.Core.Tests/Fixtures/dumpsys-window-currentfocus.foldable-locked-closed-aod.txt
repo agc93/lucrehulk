@@ -1,0 +1,2 @@
+  mCurrentFocus=null
+  mCurrentFocus=Window{bc694c2 u0 CliPanel}

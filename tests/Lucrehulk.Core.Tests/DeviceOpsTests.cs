@@ -150,20 +150,20 @@ public sealed class DeviceOpsTests
     [InlineData("com.android.settings/com.android.settings.SubSettings")]
     [InlineData("com.android.dreams.basic/android.service.dreams.DreamActivity")]
     [InlineData("NotificationShade")]
-    public async Task GetFocusedComponent_ParsesFixtures(string component)
+    public async Task GetFocusedComponents_ParsesFixtures(string component)
     {
         _device.FocusedComponent = component;
-        Assert.Equal(component, await _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Equal([component], await _ops.GetFocusedComponentsAsync(_device, Ct));
         Assert.Equal(["sh", "-c", "dumpsys window | grep mCurrentFocus"], Assert.Single(_device.ShellCalls));
     }
 
     [Theory]
     [InlineData("  mCurrentFocus=null\n")]
     [InlineData("")]
-    public async Task GetFocusedComponent_NoFocus_IsNull(string output)
+    public async Task GetFocusedComponents_NoFocus_IsEmpty(string output)
     {
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(0, output, ""));
-        Assert.Null(await _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Empty(await _ops.GetFocusedComponentsAsync(_device, Ct));
     }
 
     [Theory]
@@ -215,19 +215,19 @@ public sealed class DeviceOpsTests
     [InlineData("  mCurrentFocus=Window{abc u10 pkg/.Act}\n", "pkg/.Act")]
     [InlineData("  mCurrentFocus=Window{abc u0 pkg/.Act}\r\n", "pkg/.Act")]
     [InlineData("  mCurrentFocus=Window{abc u0 pkg/.Act}  \r\n\r\n", "pkg/.Act")]
-    [InlineData("  mCurrentFocus=Window{abc u0 first/.A}\n  mCurrentFocus=Window{def u0 second/.B}\n", "first/.A")]
-    [InlineData("  mCurrentFocus=null\n  mCurrentFocus=Window{def u0 second/.B}\n", null)]
-    public async Task GetFocusedComponent_ToleratesFormats(string output, string? expected)
+    [InlineData("  mCurrentFocus=Window{abc u0 first/.A}\n  mCurrentFocus=Window{def u0 second/.B}\n", "first/.A,second/.B")]
+    [InlineData("  mCurrentFocus=null\n  mCurrentFocus=Window{def u0 second/.B}\n", "second/.B")]
+    public async Task GetFocusedComponents_ToleratesFormats(string output, string expected)
     {
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(0, output, ""));
-        Assert.Equal(expected, await _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Equal(expected.Split(','), await _ops.GetFocusedComponentsAsync(_device, Ct));
     }
 
     [Fact]
-    public async Task GetFocusedComponent_GrepNoMatchExit1_IsNull()
+    public async Task GetFocusedComponents_GrepNoMatchExit1_IsEmpty()
     {
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(1, "", ""));
-        Assert.Null(await _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Empty(await _ops.GetFocusedComponentsAsync(_device, Ct));
     }
 
     [Fact]
@@ -246,10 +246,10 @@ public sealed class DeviceOpsTests
     }
 
     [Fact]
-    public async Task GetFocusedComponent_DumpsysFailure_Throws()
+    public async Task GetFocusedComponents_DumpsysFailure_Throws()
     {
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(2, "", "boom"));
-        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentAsync(_device, Ct));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentsAsync(_device, Ct));
         Assert.Contains("boom", ex.Message);
     }
 
@@ -262,10 +262,10 @@ public sealed class DeviceOpsTests
     }
 
     [Fact]
-    public async Task GetFocusedComponent_Exit1WithStderr_Throws()
+    public async Task GetFocusedComponents_Exit1WithStderr_Throws()
     {
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"), new ShellResult(1, "", "Can't find service: window\n"));
-        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentAsync(_device, Ct));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => _ops.GetFocusedComponentsAsync(_device, Ct));
         Assert.Contains("Can't find service: window", ex.Message);
     }
 
@@ -277,6 +277,6 @@ public sealed class DeviceOpsTests
         _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"),
             new ShellResult(0, "  mCurrentFocus=Window{abc u0 pkg/.Act}\n", "noise"));
         Assert.Equal(Wakefulness.Awake, await _ops.GetWakefulnessAsync(_device, Ct));
-        Assert.Equal("pkg/.Act", await _ops.GetFocusedComponentAsync(_device, Ct));
+        Assert.Equal(["pkg/.Act"], await _ops.GetFocusedComponentsAsync(_device, Ct));
     }
 }

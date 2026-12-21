@@ -108,7 +108,7 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 | `foreground` | `launch` (required), `focus` | The app has focus: by default any activity of `launch.component`'s package, or what `focus` names. When it is not, the launch is run and the daemon waits up to 3 seconds for the app to come to the front before reporting that the state did not hold. A launch without `component` and without `focus` cannot be checked, so it is run on every check. |
 | `setting` | `namespace` (`system`, `secure` or `global`), `key`, `value` (all required) | `settings get <namespace> <key>` equals `value`. The original value is saved and restored when the mode ends; a key that was unset is deleted again. |
 
-**What counts as in the foreground.** Many apps are launched through one activity and then show another, so by default any activity of the launched package counts. Set `focus` to be stricter or to name the app yourself:
+**What counts as in the foreground.** The app must have focus on at least one display, so on a foldable either screen counts. Many apps are launched through one activity and then show another, so by default any activity of the launched package counts. Set `focus` to be stricter or to name the app yourself:
 
 - `focus = "com.example.app/.DashActivity"`: only that activity counts. Use it if the app can fall back to another of its own screens (a connection screen, say) and you want it relaunched. It must be a screen the app actually ends up on after the launch, or the state never holds.
 - `focus = "org.mozilla.firefox"`: any activity of that package counts. This is how to make a launch with only an `action` (for example a `VIEW` intent with a `data` URL) checkable.

@@ -215,10 +215,38 @@ public sealed class StateTests
         Assert.DoesNotContain(_device.ShellCalls, c => c is ["am", ..]);
     }
 
+    // Real output from a foldable: one mCurrentFocus line per display, and the idle display's null comes first.
+    private void Foldable(string posture) =>
+        _device.OnShell(a => string.Join(' ', a).Contains("dumpsys window"),
+            new ShellResult(0, FakeDevice.Fixture($"dumpsys-window-currentfocus.foldable-{posture}"), ""));
+
+    [Theory]
+    [InlineData("unlocked-closed-simhub")]
+    [InlineData("unlocked-open-simhub")]
+    public async Task Foreground_Foldable_AppOnEitherDisplay_IsSatisfied(string posture)
+    {
+        Foldable(posture);
+        Assert.True(await Create(Foreground("com.simhub.client/.MainActivity")).CheckAsync(_device, Ct));
+    }
+
+    [Theory]
+    [InlineData("locked-closed-aod")]
+    [InlineData("locked-open-aod")]
+    public async Task Foreground_Foldable_Locked_DoesNotLaunch(string posture)
+    {
+        Foldable(posture);
+        var s = Create(Foreground("com.simhub.client/.MainActivity"));
+
+        Assert.False(await s.CheckAsync(_device, Ct));
+        await Assert.ThrowsAsync<DeviceOperationException>(() => s.ApplyAsync(_device, Ct));
+        Assert.DoesNotContain(_device.ShellCalls, c => c is ["am", ..]);
+    }
+
     [Theory]
     [InlineData("NotificationShade", true)]
     [InlineData("StatusBar", true)]
     [InlineData("Keyguard", true)]
+    [InlineData("CliPanel", true)]
     [InlineData("com.ss.squarehome2/com.ss.squarehome2.MainActivity", false)]
     [InlineData("com.android.dreams.basic/android.service.dreams.DreamActivity", false)]
     [InlineData(null, false)]
