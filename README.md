@@ -105,10 +105,15 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 | `asleep` | | The device is asleep. Applied with `KEYCODE_SLEEP`. |
 | `reverse` | `ports` (required, list of `tcp:<port>`) | Each `adb reverse tcp:<port> tcp:<port>` rule exists. |
 | `forward` | `ports` (required, list of `tcp:<port>`) | Each `adb forward tcp:<port> tcp:<port>` rule exists. |
-| `foreground` | `launch` (required) | The focused component equals `launch.component`. When it is not, the launch is run and the daemon waits up to 3 seconds for the app to come to the front before reporting that the state did not hold. A launch without `component` cannot be checked, so it is run on every check. |
+| `foreground` | `launch` (required), `focus` | The app has focus: by default any activity of `launch.component`'s package, or what `focus` names. When it is not, the launch is run and the daemon waits up to 3 seconds for the app to come to the front before reporting that the state did not hold. A launch without `component` and without `focus` cannot be checked, so it is run on every check. |
 | `setting` | `namespace` (`system`, `secure` or `global`), `key`, `value` (all required) | `settings get <namespace> <key>` equals `value`. The original value is saved and restored when the mode ends; a key that was unset is deleted again. |
 
-**Prefer a `component` launch for a `foreground` state.** Only a component can be compared with the focused window. A launch with only an `action` (for example a `VIEW` intent with a `data` URL) can never be checked, so it is launched again at every check: a browser showing a URL reloads it every `check_interval` (every 10 seconds by default), and with `force_stop` the app restarts each time. Use action-only launches for `end` entries and named actions, where they run once.
+**What counts as in the foreground.** Many apps are launched through one activity and then show another, so by default any activity of the launched package counts. Set `focus` to be stricter or to name the app yourself:
+
+- `focus = "com.example.app/.DashActivity"`: only that activity counts. Use it if the app can fall back to another of its own screens (a connection screen, say) and you want it relaunched. It must be a screen the app actually ends up on after the launch, or the state never holds.
+- `focus = "org.mozilla.firefox"`: any activity of that package counts. This is how to make a launch with only an `action` (for example a `VIEW` intent with a `data` URL) checkable.
+
+**Give an action-only launch a `focus` in a `foreground` state.** Without one it can never be checked, so it is launched again at every check: a browser showing a URL reloads it every `check_interval` (every 10 seconds by default), and with `force_stop` the app restarts each time. `end` entries and named actions run once, so they need no `focus`.
 
 An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
 
@@ -122,7 +127,7 @@ A `launch` table has:
 | `extras` | `{}` | String extras, `{ key = "value" }`. |
 | `force_stop` | `false` | Force-stop the app before launching it. |
 
-On a `foreground` state, `force_stop = true` restarts the app every time the daemon finds it not in front, that is whenever anything else (another app, a dialog, a notification activity) has taken focus at a check. Leave it off unless the app really needs a clean start.
+On a `foreground` state, `force_stop = true` restarts the app every time the daemon finds it not in front, that is whenever something else has taken focus at a check (another app or a system dialog, or with a `focus` activity, another screen of the same app). Leave it off unless the app really needs a clean start.
 
 ### What is validated
 

@@ -55,6 +55,12 @@ public static partial class EntryRules
     public const string EmptyAction = "Action entry has no action, key or launch.";
     public static string UnknownAction(string? action) => $"Unknown action '{action}'.";
 
+    /// <summary>The problem of a foreground <c>focus</c> value, or null. Unset is fine.</summary>
+    public static string? FocusError(string? focus) =>
+        focus is null || (focus.Length > 0 && focus[0] != '-' && ComponentPattern().IsMatch(focus))
+            ? null
+            : $"Invalid focus '{focus}'.";
+
     public const string LaunchNeedsTarget = "A launch spec needs a Component or an Action.";
 
     /// <summary>The first problem of a launch, or null. Used when launching and when validating configuration.</summary>
@@ -90,7 +96,8 @@ public static partial class EntryRules
                 return null;
             case "foreground":
                 if (e.Launch is null) return new("launch", ForegroundNeedsLaunch);
-                return LaunchError(ToSpec(e.Launch)) is { } launch ? new("launch", launch) : null;
+                if (LaunchError(ToSpec(e.Launch)) is { } launch) return new("launch", launch);
+                return FocusError(e.Focus) is { } focus ? new("focus", focus) : null;
             case "setting":
                 if (e.Namespace is null) return new("namespace", StateRequires("setting", "namespace"));
                 if (e.Key is null) return new("key", StateRequires("setting", "key"));

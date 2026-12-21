@@ -16,13 +16,16 @@ public static class StateFactory
             "reverse" => new ReverseState(RequirePorts(e, kind)),
             "forward" => new ForwardState(RequirePorts(e, kind)),
             "foreground" => new ForegroundState(ops, ToSpec(e.Launch
-                ?? throw new ArgumentException(EntryRules.ForegroundNeedsLaunch))),
+                ?? throw new ArgumentException(EntryRules.ForegroundNeedsLaunch)), RequireValidFocus(e.Focus)),
             "setting" => new SettingState(mode, saved,
                 Require(e.Namespace, "namespace"), Require(e.Key, "key"), Require(e.Value, "value")),
             "" => throw new ArgumentException("State kind is empty."),
             _ => throw new ArgumentException($"Unknown state kind '{e.State}'."),
         };
     }
+
+    private static string? RequireValidFocus(string? focus) =>
+        EntryRules.FocusError(focus) is { } error ? throw new ArgumentException(error) : focus;
 
     private static string[] RequirePorts(StateEntry e, string kind) =>
         e.Ports is { Length: > 0 } p ? p : throw new ArgumentException(EntryRules.StateRequires(kind, "Ports"));

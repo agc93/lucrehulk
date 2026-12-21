@@ -64,6 +64,12 @@ public sealed class StateEntry
 
     public LaunchOptions? Launch { get; set; }
 
+    /// <summary>
+    /// For <c>foreground</c>: what must have focus, as <c>package</c> or <c>package/Activity</c>. Unset means any
+    /// activity of the launch component's package.
+    /// </summary>
+    public string? Focus { get; set; }
+
     public string? Namespace { get; set; }
 
     public string? Key { get; set; }

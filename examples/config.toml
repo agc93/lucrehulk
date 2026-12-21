@@ -67,16 +67,17 @@ state = "reverse"                  # adb reverse tcp:8888 -> tcp:8888, re-added 
 ports = ["tcp:8888"]
 
 [[modes.ddu.keep]]
-state = "foreground"               # this component must have focus
+state = "foreground"               # the app must have focus: any activity of the launched package
 # No force_stop: an app that is already in front is left alone, and a launch only happens when
-# the component is not focused. force_stop = true would restart the app on every launch, which
-# here means whenever anything else has taken focus at a check, so leave it off unless needed.
+# another app has focus at a check. force_stop = true would restart the app on every launch, so
+# leave it off unless needed.
 # The device must not show a lock screen (use screen lock "None" or Smart Lock): while the lock
 # screen has focus the daemon cannot bring the app to the front and reports the device as locked.
 launch = { component = "com.simhub.client/.MainActivity" }
-# Always give a component here. A launch with only an action (for example a VIEW intent with a
-# data URL) cannot be checked, so it is launched again at every check_interval: a browser would
-# reload the page every 10 seconds. Action-only launches suit end entries and named actions.
+# To require one particular screen (relaunching if the app falls back to another of its own):
+# focus = "com.simhub.client/.DashActivity"
+# A launch with only an action (for example a VIEW intent with a data URL) needs focus, such as
+# focus = "org.mozilla.firefox"; without it the launch is run again at every check_interval.
 
 # Other state kinds: "asleep", "forward" (ports, like reverse), and "setting":
 # [[modes.ddu.keep]]
