@@ -1,12 +1,12 @@
 # lucrehulk
 
-lucrehulk keeps Android devices (phones and tablets used as dashboards, teleprompters and similar) in a known state while you need them. You describe *modes* in a configuration file: which devices, which states to hold (screen awake, `adb reverse` rules, a given app in the foreground, a system setting) and what to do when the mode ends. A small user daemon, `lucrehulkd`, talks to the adb server, applies the states, re-checks them on an interval and whenever a device reconnects, and ends the mode when its lease runs out. The `lucrehulk` command-line tool starts and stops modes and sends one-off commands to the daemon over a Unix socket.
+Lucrehulk keeps Android devices (phones and tablets used as dashboards, teleprompters and similar) in a known state while you need them. You describe *modes* in a configuration file: which devices, which states to hold (screen awake, `adb reverse` rules, a given app in the foreground, a system setting) and what to do when the mode ends. A small user daemon, `lucrehulkd`, talks to the adb server, applies the states, re-checks them on an interval and whenever a device reconnects, and ends the mode when its lease runs out. The `lucrehulk` command-line tool starts and stops modes and sends one-off commands to the daemon over a Unix socket.
 
-Linux only. Licensed under the GNU General Public License v3.0 (see `LICENSE`).
+> Linux only.
 
 ## Requirements
 
-- `adb` and a running adb server that can see your devices (USB debugging enabled and authorised on each device). lucrehulk talks to the adb *server* on `127.0.0.1:5037` by default; it does not start or stop one on its own unless you give it a start command (see [Running the adb server](#running-the-adb-server)).
+- `adb` and a running adb server that can see your devices (USB debugging enabled and authorised on each device). `lucrehulkd` talks to the adb *server* on `127.0.0.1:5037` by default; it does not start or stop one on its own unless you give it a start command (see [Running the adb server](#running-the-adb-server)).
 - Devices that a mode keeps an app on must not show a lock screen: set the screen lock to "None" (a "Swipe" lock still shows a lock screen), or use Smart Lock or an equivalent that keeps the device unlocked while it is in use. While the lock screen (or the pulled-down notification shade) has focus, an app cannot be brought to the front, so a `foreground` state cannot hold; the daemon then does not launch anything and shows "the device is locked or the notification shade has focus" as the device's last error until it is unlocked.
 - A systemd user session is the intended way to run the daemon, but any way of running `lucrehulkd` with `XDG_RUNTIME_DIR` set works.
 - .NET is not needed to run the published binaries; they are self-contained. To build from source you need the .NET 10 SDK.
