@@ -55,15 +55,16 @@ public sealed class StateStore(string stateDir)
         }
     }
 
+    /// <exception cref="StateStoreException">The file could not be written; the previous file is left intact.</exception>
     public void Save(PersistedState s)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(s, Json);
         lock (_gate)
         {
-            Directory.CreateDirectory(stateDir);
             var tmp = Path.Combine(stateDir, $"{FileName}.{Guid.NewGuid():N}.tmp");
             try
             {
+                Directory.CreateDirectory(stateDir);
                 using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     fs.Write(bytes);
@@ -71,12 +72,22 @@ public sealed class StateStore(string stateDir)
                 }
                 File.Move(tmp, FilePath, overwrite: true);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                DeleteQuietly(tmp);
+                throw new StateStoreException($"Could not save the state file '{FilePath}': {ex.Message}", ex);
+            }
             catch
             {
-                try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                DeleteQuietly(tmp);
                 throw;
             }
         }
+    }
+
+    private static void DeleteQuietly(string path)
+    {
+        try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
     private static bool IsValid(PersistedState? s) =>

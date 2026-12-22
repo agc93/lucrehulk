@@ -14,6 +14,8 @@ internal sealed class TestStack : IDisposable
     public const string DashSerial = "DASH1";
     public const string PhoneSerial = "PHONE1";
 
+    internal string StateDir => _dir;
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "lucrehulk-ds-" + Guid.NewGuid().ToString("N"));
 
     public FakeAdbServer Fake { get; } = new();

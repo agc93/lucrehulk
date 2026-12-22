@@ -50,8 +50,8 @@ public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IP
             if (exit == ProcessRunner.StartFailed)
                 return Fail($"start_command could not be started (is '{argv[0]}' installed and on PATH?)");
             if (exit == ProcessRunner.StillRunning)
-                stillRunning = "start_command did not exit within 30s; it must start the server in the background "
-                    + "(e.g. `adb start-server`), not run it";
+                stillRunning = $"start_command did not exit within {(int)Math.Round(runner.WaitLimit.TotalSeconds)}s; "
+                    + "it must start the server in the background (e.g. `adb start-server`), not run it";
             else if (exit != 0)
                 return Fail($"start_command failed (exit code {exit})");
         }

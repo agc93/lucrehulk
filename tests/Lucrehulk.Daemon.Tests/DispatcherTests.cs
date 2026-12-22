@@ -20,6 +20,17 @@ public sealed class DispatcherTests : IDisposable
 
     private static async Task<LucrehulkApiException> CodeOf(Task t) => await Assert.ThrowsAsync<LucrehulkApiException>(() => t);
 
+    [Fact]
+    public async Task AStateFileThatCannotBeSavedIsNotReportedAsAnAdbFailure()
+    {
+        Directory.CreateDirectory(Path.Combine(_s.StateDir, "state.json")); // makes every save fail, even for root
+
+        // Not translated into an API error: it surfaces as an unexpected failure (a logged 500), never as
+        // "the adb server cannot be reached".
+        await Assert.ThrowsAsync<StateStoreException>(
+            () => _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded));
+    }
+
     // ---- ad-hoc actions
 
     [Fact]
