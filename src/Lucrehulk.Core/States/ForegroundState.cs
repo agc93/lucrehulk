@@ -4,7 +4,7 @@ using Lucrehulk.Core.Ops;
 namespace Lucrehulk.Core.States;
 
 /// <summary>
-/// Satisfied when the app has focus. By default any activity of the launch component's package counts, because apps
+/// Satisfied when the app has focus on any display. By default any activity of the launch component's package counts, because apps
 /// often hand over from the launched activity to another one. <c>focus</c> narrows this to one activity
 /// (<c>package/Activity</c>; shorthand <c>pkg/.Main</c> and qualified <c>pkg/pkg.Main</c> compare equal) or names the
 /// package to expect. A launch without a Component (action-only) and without <c>focus</c> cannot be checked, so the
@@ -27,12 +27,12 @@ public sealed class ForegroundState(DeviceOps ops, LaunchSpec spec, string? focu
     public async Task<bool> CheckAsync(IAdbDevice d, CancellationToken ct)
     {
         if (_expected is null) return false;
-        var focused = await ops.GetFocusedComponentAsync(d, ct);
-        if (focused is null) return false;
-        return _expected.Contains('/')
-            ? Normalize(focused) == Normalize(_expected)
-            : PackageOf(focused) == _expected;
+        return (await ops.GetFocusedComponentsAsync(d, ct)).Any(Matches);
     }
+
+    private bool Matches(string focused) => _expected!.Contains('/')
+        ? Normalize(focused) == Normalize(_expected)
+        : PackageOf(focused) == _expected;
 
     /// <summary>
     /// Launches the spec, unless the lock screen (or the notification shade) has focus: an app started behind the
@@ -41,7 +41,8 @@ public sealed class ForegroundState(DeviceOps ops, LaunchSpec spec, string? focu
     /// </summary>
     public async Task ApplyAsync(IAdbDevice d, CancellationToken ct)
     {
-        if (DeviceOps.IsLockScreenFocus(await ops.GetFocusedComponentAsync(d, ct)))
+        var focused = await ops.GetFocusedComponentsAsync(d, ct);
+        if (focused.Count > 0 && focused.All(DeviceOps.IsLockScreenFocus))
             throw new DeviceOperationException(LockedMessage);
         await ops.LaunchAsync(d, spec, ct);
     }

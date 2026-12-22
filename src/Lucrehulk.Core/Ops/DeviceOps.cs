@@ -68,24 +68,33 @@ public sealed partial class DeviceOps
             : Wakefulness.Unknown;
     }
 
-    public async Task<string?> GetFocusedComponentAsync(IAdbDevice d, CancellationToken ct)
+    /// <summary>
+    /// The focused window of every display, as <c>package/Activity</c> or a system window name. There is one
+    /// <c>mCurrentFocus</c> line per display (a foldable has two); displays with nothing focused are left out.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetFocusedComponentsAsync(IAdbDevice d, CancellationToken ct)
     {
         var result = await d.ShellAsync(["sh", "-c", "dumpsys window | grep mCurrentFocus"], ct);
         ThrowIfCheckFailed(result, "dumpsys window");
-        // The first mCurrentFocus line wins.
-        var line = result.StdOut.Split('\n').FirstOrDefault(l => l.Contains("mCurrentFocus=", StringComparison.Ordinal));
-        var m = line is null ? null : FocusPattern().Match(line);
-        return m is { Success: true } ? m.Groups["c"].Value : null;
+        return
+        [
+            .. result.StdOut.Split('\n')
+                .Select(line => FocusPattern().Match(line))
+                .Where(m => m.Success)
+                .Select(m => m.Groups["c"].Value)
+                .Distinct(),
+        ];
     }
 
     /// <summary>
     /// True for the focused windows of the lock screen and the pulled-down notification shade: <c>NotificationShade</c>
     /// (Android 12 and later; real fixture), <c>StatusBar</c> (the keyguard's window on older releases) and any
-    /// window named like <c>Keyguard</c>. They are system windows, not activities, so they have no <c>/</c>.
+    /// window named like <c>Keyguard</c>, and <c>CliPanel</c> (the cover screen of a locked, folded Motorola foldable; real
+    /// fixture). They are system windows, not activities, so they have no <c>/</c>.
     /// </summary>
     public static bool IsLockScreenFocus(string? focus) =>
         focus is not null && !focus.Contains('/')
-        && (focus is "NotificationShade" or "StatusBar" || focus.Contains("Keyguard", StringComparison.OrdinalIgnoreCase));
+        && (focus is "NotificationShade" or "StatusBar" or "CliPanel" || focus.Contains("Keyguard", StringComparison.OrdinalIgnoreCase));
 
     // The pipeline's exit status is grep's (no pipefail), so a failing dumpsys (e.g. "Can't find service") also
     // exits 1, the same as a genuine grep no-match. A genuine no-match has empty stderr, so: exit 0 is parsed,

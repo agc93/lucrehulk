@@ -1,0 +1,2 @@
+  mCurrentFocus=null
+  mCurrentFocus=Window{54ccade u0 com.simhub.client/com.simhub.client.DashActivity}
