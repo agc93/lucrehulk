@@ -89,6 +89,16 @@ public sealed class StateStoreTests : IDisposable
     }
 
     [Fact]
+    public void FailedSaveThrowsAStateStoreExceptionNamingTheFile()
+    {
+        Directory.CreateDirectory(File_); // a directory squatting on state.json makes the rename fail
+        var ex = Assert.Throws<StateStoreException>(() => new StateStore(_dir).Save(Sample()));
+        Assert.Contains(File_, ex.Message);
+        Assert.IsAssignableFrom<IOException>(ex.InnerException); // the cause stays reachable
+        Assert.IsNotAssignableFrom<IOException>(ex); // so adb transport handling never mistakes it for an adb failure
+    }
+
+    [Fact]
     public void FailedRenameCleansUpTempFile()
     {
         Directory.CreateDirectory(File_); // a directory squatting on state.json makes the rename fail

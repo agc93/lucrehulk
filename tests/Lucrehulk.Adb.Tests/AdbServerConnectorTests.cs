@@ -6,8 +6,10 @@ namespace Lucrehulk.Adb.Tests;
 
 public sealed class AdbServerConnectorTests
 {
-    private sealed class FakeRunner(Func<IReadOnlyList<string>, int> onRun) : IProcessRunner
+    private sealed class FakeRunner(Func<IReadOnlyList<string>, int> onRun, TimeSpan? waitLimit = null) : IProcessRunner
     {
+        public TimeSpan WaitLimit => waitLimit ?? ProcessRunner.DefaultWaitLimit;
+
         public List<IReadOnlyList<string>> Runs { get; } = [];
 
         public Task<int> RunAsync(IReadOnlyList<string> argv, CancellationToken ct)
@@ -192,6 +194,18 @@ public sealed class AdbServerConnectorTests
     }
 
     [Fact]
+    public async Task StartCommandStillRunning_NamesTheRunnersActualLimit()
+    {
+        var time = new FakeTimeProvider();
+        var connector = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "nodaemon", "server"] },
+            new FakeRunner(_ => ProcessRunner.StillRunning, TimeSpan.FromSeconds(45)), time);
+
+        Assert.False(await Drive(connector.TryEnsureReachableAsync(CancellationToken.None), time));
+
+        Assert.Contains("did not exit within 45s", connector.LastFailure);
+    }
+
+    [Fact]
     public async Task StartCommandStillRunning_ServerNotUp_FailsWithTheReason()
     {
         var time = new FakeTimeProvider();
@@ -279,6 +293,59 @@ public sealed class ProcessRunnerTests
             child?.Dispose();
             dir.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ACommandLeftRunning_IsNotStartedAgainWhileItLives()
+    {
+        var dir = Directory.CreateTempSubdirectory("lucrehulk-runner-");
+        var pids = Path.Combine(dir.FullName, "pids");
+        var time = new FakeTimeProvider();
+        var runner = new ProcessRunner(time, TimeSpan.FromSeconds(30));
+        var ct = TestContext.Current.CancellationToken;
+        string[] argv = ["sh", "-c", $"echo $$ >> '{pids}'; exec sleep 60"];
+        try
+        {
+            var first = runner.RunAsync(argv, ct);
+            await WaitUntil(() => File.Exists(pids) && File.ReadAllLines(pids).Length == 1, ct);
+            time.Advance(TimeSpan.FromSeconds(30));
+            Assert.Equal(ProcessRunner.StillRunning, await first.WaitAsync(TimeSpan.FromSeconds(10), ct));
+
+            // The same command again (the tracker's next retry): reported as still running, not spawned.
+            Assert.Equal(ProcessRunner.StillRunning, await runner.RunAsync(argv, ct).WaitAsync(TimeSpan.FromSeconds(10), ct));
+            Assert.Single(File.ReadAllLines(pids));
+        }
+        finally
+        {
+            if (File.Exists(pids))
+                foreach (var pid in File.ReadAllLines(pids))
+                    try { using var p = System.Diagnostics.Process.GetProcessById(int.Parse(pid)); p.Kill(); } catch (ArgumentException) { }
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACommandThatHasExited_IsStartedAgain()
+    {
+        var dir = Directory.CreateTempSubdirectory("lucrehulk-runner-");
+        var log = Path.Combine(dir.FullName, "starts");
+        var runner = new ProcessRunner();
+        var ct = TestContext.Current.CancellationToken;
+        string[] argv = ["sh", "-c", $"echo started >> '{log}'"];
+        try
+        {
+            Assert.Equal(0, await runner.RunAsync(argv, ct));
+            Assert.Equal(0, await runner.RunAsync(argv, ct));
+            Assert.Equal(2, File.ReadAllLines(log).Length);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && sw.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(10, ct);
+        Assert.True(condition());
     }
 
     [Fact]
