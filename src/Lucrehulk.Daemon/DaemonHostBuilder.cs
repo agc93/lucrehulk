@@ -69,8 +69,6 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         foreach (var (key, value) in CommandLineEntries(args).Concat(ConfigOverrides ?? [])) layered[key] = value;
         var options = LoadOptions(paths.ConfigDir, layered);
         var time = TimeProvider ?? System.TimeProvider.System;
-        var adbFactory = AdbServerFactory ?? (o => new AdbServerClient(o));
-        var runner = ProcessRunner ?? new ProcessRunner(time);
 
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -87,9 +85,12 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         services.AddSingleton(options);
         services.AddSingleton(time);
         services.AddSingleton(new DaemonStartupOptions(InitialDeviceListTimeout));
-        services.AddSingleton(_ => adbFactory(options.Adb));
-        services.AddSingleton(runner);
-        services.AddSingleton(sp => new AdbServerConnector(sp.GetRequiredService<IAdbServer>(), options.Adb, runner, time));
+        // Built on first use, inside the container, like the services that need it. No progress callback: the
+        // daemon logs the connector's outcome itself.
+        services.AddSingleton(_ => AdbServerAccess.Create(options.Adb, time, server: AdbServerFactory, runner: ProcessRunner));
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Server);
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Runner);
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Connector);
         services.AddSingleton(sp => new DeviceTracker(sp.GetRequiredService<IAdbServer>(),
             sp.GetRequiredService<AdbServerConnector>(), time, logger: sp.GetRequiredService<ILogger<DeviceTracker>>()));
         services.AddSingleton<IDeviceTracker>(sp => sp.GetRequiredService<DeviceTracker>());
