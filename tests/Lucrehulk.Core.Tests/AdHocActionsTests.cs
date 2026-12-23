@@ -1,4 +1,6 @@
+using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Contracts;
+using Lucrehulk.Core.Devices;
 using Lucrehulk.Core.Ops;
 using Lucrehulk.Testing;
 
@@ -9,10 +11,20 @@ public sealed class AdHocActionsTests
     private const string Component = "com.example.app/.Main";
 
     private readonly DeviceOps _ops = new();
-    private readonly FakeDevice _device = new FakeAdbServer().AddDevice("SER1");
+    private readonly FakeAdbServer _server = new();
+    private readonly FakeDevice _device;
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public AdHocActionsTests() => _device.AddKnownComponent(Component);
+    public AdHocActionsTests()
+    {
+        _device = _server.AddDevice("SER1");
+        _device.AddKnownComponent(Component);
+    }
+
+    private sealed class Connections(DeviceConnection connection) : IDeviceConnections
+    {
+        public DeviceConnection GetConnection(string serial) => serial == "SER1" ? connection : DeviceConnection.Offline;
+    }
 
     private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null) =>
         new(action, key, launch, Force: false);
@@ -100,5 +112,62 @@ public sealed class AdHocActionsTests
         await run(_device, Ct);
 
         Assert.Equal([Argv("am", "start", "-n", Component, "--es", "k", "v")], _device.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AMissingRequestIsABadRequest()
+    {
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => AdHocActions.BuildAsync(_ops, null));
+
+        Assert.Equal(ErrorCodes.BadRequest, ex.Code);
+        Assert.Equal("A request body is required.", ex.Message);
+    }
+
+    [Fact]
+    public async Task RunSendsTheCallToAnOnlineDevice()
+    {
+        var run = await AdHocActions.BuildAsync(_ops, Req("wake"));
+
+        await AdHocActions.RunAsync(run, _server, new Connections(DeviceConnection.Online), "tablet", "SER1", Ct);
+
+        Assert.Equal([Argv("input", "keyevent", "KEYCODE_WAKEUP")], _device.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData(DeviceConnection.Offline)]
+    [InlineData(DeviceConnection.Unauthorized)]
+    public async Task RunRefusesADeviceThatIsNotOnlineAndSendsNothing(DeviceConnection connection)
+    {
+        var run = await AdHocActions.BuildAsync(_ops, Req("wake"));
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            AdHocActions.RunAsync(run, _server, new Connections(connection), "tablet", "SER1", Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Equal("Device 'tablet' is not online.", ex.Message);
+        Assert.Empty(_device.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AnArgumentOnlyTheDeviceLayerRejectsIsABadRequest()
+    {
+        var run = await AdHocActions.BuildAsync(_ops, Req("wake"));
+        _device.BeforeShell = (_, _) => throw new ArgumentException("adb request too long");
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            AdHocActions.RunAsync(run, _server, new Connections(DeviceConnection.Online), "tablet", "SER1", Ct));
+
+        Assert.Equal(ErrorCodes.BadRequest, ex.Code);
+        Assert.Equal("adb request too long", ex.Message);
+    }
+
+    [Fact]
+    public async Task OtherRunFailuresAreLeftForTheCallerToTranslate()
+    {
+        var run = await AdHocActions.BuildAsync(_ops, Req("wake"));
+        _device.BeforeShell = (_, _) => throw new TimeoutException("slow");
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            AdHocActions.RunAsync(run, _server, new Connections(DeviceConnection.Online), "tablet", "SER1", Ct));
     }
 }

@@ -47,23 +47,17 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
     public async Task RunActionAsync(string device, AdHocActionRequest request, CancellationToken ct)
     {
         var (_, serial) = _devices.Resolve(device);
-        if (request is null) throw ApiErrors.BadRequest("A request body is required.");
         var run = await AdHocActions.BuildAsync(ops, request);
 
         if (supervisor.TryGetOwner(serial, out var owner) && !request.Force)
             throw InMode(device, owner);
-        if (tracker.GetConnection(serial) != DeviceConnection.Online)
-            throw ApiErrors.Unavailable(device);
+        AdHocActions.RequireOnline(tracker, device, serial);
 
         Task Work(CancellationToken t) => ActAsync(device, serial, owner, request.Force, run, t);
         try
         {
             // Without force nothing is committed until the command runs, so the caller's token may drop it from the lane.
             await (owner is null ? Work(ct) : Committed(Work, ct)).ConfigureAwait(false);
-        }
-        catch (ArgumentException ex)
-        {
-            throw ApiErrors.BadRequest(ex.Message); // validation that only the device layer can do
         }
         catch (Exception ex) when (Translate(ex, ct) is { } mapped)
         {
@@ -90,9 +84,8 @@ public sealed class Dispatcher(LucrehulkOptions options, ModeSupervisor supervis
             // A mode may have claimed the device while a plain (non-forced) action waited in the lane; its states are
             // applied in the same lane after this, so refusing here keeps the action out of the mode.
             if (!force && supervisor.TryGetOwner(serial, out var claimedBy)) throw InMode(device, claimedBy);
-            // The connection may have dropped while the work waited in the lane.
-            if (tracker.GetConnection(serial) != DeviceConnection.Online) throw ApiErrors.Unavailable(device);
-            await run(server.GetDevice(serial), t).ConfigureAwait(false);
+            // RunAsync re-checks the connection, which may have dropped while the work waited in the lane.
+            await AdHocActions.RunAsync(run, server, tracker, device, serial, t).ConfigureAwait(false);
             return true;
         }, ct).ConfigureAwait(false);
     }

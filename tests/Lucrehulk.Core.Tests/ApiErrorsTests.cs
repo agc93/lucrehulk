@@ -52,6 +52,15 @@ public sealed class ApiErrorsTests
     }
 
     [Fact]
+    public void AnUnreachableAdbServerIsUnavailableWithTheReason()
+    {
+        var error = ApiErrors.AdbServerUnreachable("nothing answers at 127.0.0.1:5037");
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, error.Code);
+        Assert.Equal("The adb server cannot be reached: nothing answers at 127.0.0.1:5037", error.Message);
+    }
+
+    [Fact]
     public void AnAlreadyMappedErrorIsPassedOnAsItIs()
     {
         var api = Failure("api");

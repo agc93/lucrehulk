@@ -35,6 +35,10 @@ public static class ApiErrors
     public static LucrehulkApiException Unavailable(string device) =>
         new(ErrorCodes.DeviceUnavailable, $"Device '{device}' is not online.");
 
+    /// <summary><see cref="ErrorCodes.DeviceUnavailable"/>: the adb server cannot be reached, for <paramref name="reason"/>.</summary>
+    public static LucrehulkApiException AdbServerUnreachable(string reason) =>
+        new(ErrorCodes.DeviceUnavailable, $"The adb server cannot be reached: {reason}");
+
     /// <summary><see cref="ErrorCodes.BadRequest"/> with <paramref name="message"/>.</summary>
     public static LucrehulkApiException BadRequest(string message) => new(ErrorCodes.BadRequest, message);
 
@@ -44,7 +48,7 @@ public static class ApiErrors
         LucrehulkApiException api => api,
         AdbDeviceUnavailableException e => new(ErrorCodes.DeviceUnavailable, e.Message),
         DeviceOperationException e => new(ErrorCodes.DeviceError, e.Message),
-        SocketException or IOException => new(ErrorCodes.DeviceUnavailable, $"The adb server cannot be reached: {ex.Message}"),
+        SocketException or IOException => AdbServerUnreachable(ex.Message),
         AdbException e => new(ErrorCodes.DeviceError, e.Message),
         TimeoutException e => new(ErrorCodes.DeviceError, e.Message),
         OperationCanceledException when caller.IsCancellationRequested => null, // the caller went away
