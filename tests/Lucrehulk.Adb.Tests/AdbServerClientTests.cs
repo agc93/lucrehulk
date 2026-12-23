@@ -23,6 +23,68 @@ public sealed class AdbServerClientTests
     }
 
     [Fact]
+    public async Task ListDevices_SendsDevicesL_AndParsesEveryState()
+    {
+        const string payload = "S1 device product:a model:A device:a transport_id:1\nS2 offline\nS3 unauthorized\n";
+        await using var stub = new StubAdbServer(async c =>
+        {
+            Assert.Equal("host:devices-l", await c.ReadRequestAsync());
+            await c.WriteAsync("OKAY" + payload.Length.ToString("x4") + payload);
+        });
+        var list = await new AdbServerClient(stub.Options).ListDevicesAsync(Ct);
+        Assert.Equal(["host:devices-l"], stub.Requests);
+        Assert.Equal(
+            [new DeviceSnapshot("S1", DeviceConnection.Online), new DeviceSnapshot("S2", DeviceConnection.Offline),
+                new DeviceSnapshot("S3", DeviceConnection.Unauthorized)], list);
+    }
+
+    [Fact]
+    public async Task ListDevices_EmptyPayload_IsEmptyList()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.WriteAsync("OKAY0000");
+        });
+        Assert.Empty(await new AdbServerClient(stub.Options).ListDevicesAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ListDevices_NothingListening_ThrowsLikeTheOtherCalls()
+    {
+        int port;
+        await using (var stub = new StubAdbServer(_ => Task.CompletedTask)) port = stub.Port;
+        var client = new AdbServerClient(new() { Host = "127.0.0.1", Port = port });
+        await Assert.ThrowsAsync<System.Net.Sockets.SocketException>(() => client.ListDevicesAsync(Ct));
+        await Assert.ThrowsAsync<System.Net.Sockets.SocketException>(
+            () => client.GetDevice("S1").ListReversesAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ListDevices_Fail_ThrowsAdbException()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.WriteAsync("FAIL0004nope");
+        });
+        await Assert.ThrowsAsync<AdbException>(() => new AdbServerClient(stub.Options).ListDevicesAsync(Ct));
+    }
+
+    [Fact]
+    public async Task ListDevices_Cancelled_Throws()
+    {
+        await using var stub = new StubAdbServer(async c =>
+        {
+            await c.ReadRequestAsync();
+            await c.HoldAsync(); // never answers
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new AdbServerClient(stub.Options).ListDevicesAsync(cts.Token));
+    }
+
+    [Fact]
     public async Task IsReachable_SplitReply_IsReassembled()
     {
         await using var stub = new StubAdbServer(async c =>

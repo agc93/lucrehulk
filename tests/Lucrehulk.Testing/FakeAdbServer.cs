@@ -56,6 +56,14 @@ public sealed class FakeAdbServer : IAdbServer
 
     public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(Reachable);
 
+    /// <summary>The current devices; when <see cref="Reachable"/> is false throws like a refused connection.</summary>
+    public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Reachable) throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+        lock (_gate) return Task.FromResult(Snapshot());
+    }
+
     public IAdbDevice GetDevice(string serial)
     {
         lock (_gate) return Find(serial);

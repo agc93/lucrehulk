@@ -769,6 +769,8 @@ public sealed partial class ModeSupervisorTests : IDisposable
             return Gate?.Invoke(serial, call) ?? Task.CompletedTask;
         }
 
+        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => inner.ListDevicesAsync(ct);
+
         public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
 
         public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) =>

@@ -10,6 +10,8 @@ namespace Lucrehulk.Daemon.Tests;
 /// </summary>
 internal sealed class ThrowingAdbServer(FakeAdbServer inner, Func<string, Exception?> failure) : IAdbServer
 {
+    public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => inner.ListDevicesAsync(ct);
+
     public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
 
     public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) => inner.TrackDevicesAsync(ct);
