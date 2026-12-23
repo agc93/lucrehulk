@@ -244,6 +244,29 @@ public sealed class OptionsValidatorTests
     }
 
     [Fact]
+    public void Validate_CloseWithAHostilePackage_NamesThePackageField()
+    {
+        var o = Valid();
+        o.Modes["ddu"].End = [new ActionEntry { Action = "close", Package = "-x" }];
+
+        Assert.Equal(["modes:ddu:end:0:package: Invalid package '-x'."], OptionsValidator.Validate(o));
+    }
+
+    [Fact]
+    public void Validate_HomeAndCloseEntries_ReturnNoErrors()
+    {
+        var o = Valid();
+        o.Modes["ddu"].End =
+        [
+            new ActionEntry { Action = "home" },
+            new ActionEntry { Action = "close" },
+            new ActionEntry { Action = "close", Package = "com.example.app", Now = true },
+        ];
+
+        Assert.Empty(OptionsValidator.Validate(o));
+    }
+
+    [Fact]
     public void Validate_ValidEndAndNamedActions_ReturnNoErrors()
     {
         var o = Valid();

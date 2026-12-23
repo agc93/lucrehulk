@@ -2,8 +2,13 @@ using Lucrehulk.Core.Adb;
 
 namespace Lucrehulk.Core.Contracts;
 
-/// <summary>An ad-hoc action on one device. <see cref="Action"/> is one of wake, sleep, launch or key.</summary>
-public sealed record AdHocActionRequest(string Action, string? Key, LaunchRequest? Launch, bool Force);
+/// <summary>
+/// An ad-hoc action on one device. <see cref="Action"/> is the name of an action in the action catalogue; the other
+/// fields are the arguments that action reads (<see cref="Package"/> and <see cref="Now"/> are for <c>close</c>) and
+/// are optional on the wire.
+/// </summary>
+public sealed record AdHocActionRequest(string Action, string? Key, LaunchRequest? Launch, bool Force,
+    string? Package = null, bool Now = false);
 
 public sealed record LaunchRequest(string? Component, string? Action, string? Data,
     Dictionary<string, string>? Extras, bool ForceStop);

@@ -1,4 +1,7 @@
+using System.Reflection;
+using Lucrehulk.Cli.Commands;
 using Lucrehulk.Core;
+using Lucrehulk.Core.Actions;
 using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Contracts;
 
@@ -55,7 +58,7 @@ public class CommandTests
     [Fact]
     public async Task Force_is_passed_on_every_ad_hoc_command()
     {
-        foreach (var args in new[] { new[] { "wake", "tv" }, ["sleep", "tv"], ["key", "tv", "K"], ["launch", "tv"] })
+        foreach (var args in new[] { new[] { "wake", "tv" }, ["sleep", "tv"], ["home", "tv"], ["close", "tv"], ["key", "tv", "K"], ["launch", "tv"] })
         {
             var c = new FakeClient();
             var r = await Run(c, [.. args, "--force"]);
@@ -63,6 +66,67 @@ public class CommandTests
             Assert.True(c.Requests[0].Force, args[0]);
         }
     }
+
+    [Fact]
+    public async Task Home_sends_the_action()
+    {
+        var c = new FakeClient();
+        var r = await Run(c, "home", "tv");
+        Assert.Equal(0, r.Exit);
+        Assert.Equal(new AdHocActionRequest("home", null, null, false), c.Requests[0]);
+        Assert.Equal("Took tv to the home screen." + Environment.NewLine, r.Out);
+    }
+
+    [Fact]
+    public async Task Close_without_a_package_sends_none()
+    {
+        var c = new FakeClient();
+        var r = await Run(c, "close", "tv");
+        Assert.Equal(0, r.Exit);
+        Assert.Equal(new AdHocActionRequest("close", null, null, false, null, false), c.Requests[0]);
+        Assert.Equal("Closed the foreground app on tv." + Environment.NewLine, r.Out);
+    }
+
+    [Fact]
+    public async Task Close_sends_the_package_now_and_force()
+    {
+        var c = new FakeClient();
+        var r = await Run(c, "close", "tv", "com.simhub.client", "--now", "--force");
+        Assert.Equal(0, r.Exit);
+        Assert.Equal(new AdHocActionRequest("close", null, null, true, "com.simhub.client", true), c.Requests[0]);
+        Assert.Equal("Closed com.simhub.client on tv." + Environment.NewLine, r.Out);
+    }
+
+    private static bool WaitsForDaemon(Type command) =>
+        (bool)command.GetProperty("WaitsForDaemon", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(Activator.CreateInstance(command, null, null, null, null))!;
+
+    [Theory]
+    [InlineData(typeof(DevicesCommand), false)]
+    [InlineData(typeof(StatusCommand), false)]
+    [InlineData(typeof(WakeCommand), false)]
+    [InlineData(typeof(SleepCommand), false)]
+    [InlineData(typeof(HomeCommand), false)]
+    [InlineData(typeof(CloseCommand), false)]
+    [InlineData(typeof(KeyCommand), false)]
+    [InlineData(typeof(LaunchCommand), false)]
+    [InlineData(typeof(RecheckCommand), true)]
+    [InlineData(typeof(ModeStartCommand), true)]
+    [InlineData(typeof(ModeStopCommand), true)]
+    [InlineData(typeof(ModeActionCommand), true)]
+    public void Only_the_commands_that_need_the_daemon_wait_for_it(Type command, bool waits) =>
+        Assert.Equal(waits, WaitsForDaemon(command));
+
+    [Theory]
+    [MemberData(nameof(CatalogueNames))]
+    public async Task Every_catalogued_action_has_a_cli_verb_of_the_same_name(string name)
+    {
+        var r = await Run(new FakeClient(), name, "--help");
+        Assert.Equal(0, r.Exit);
+        Assert.Contains($"lucrehulk {name}", r.Out);
+    }
+
+    public static TheoryData<string> CatalogueNames => [.. ActionCatalog.Names];
 
     [Fact]
     public async Task Key_sends_the_key_code()

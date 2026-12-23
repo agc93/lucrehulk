@@ -84,6 +84,13 @@ public sealed class ActionEntry
     public string? Key { get; set; }
 
     public LaunchOptions? Launch { get; set; }
+
+    /// <summary>For <c>close</c>: the package to close; none means the app in front.</summary>
+    public string? Package { get; set; }
+
+    /// <summary>For <c>close</c>: force-stop at once instead of closing gracefully.</summary>
+    [ConfigurationKeyName("now")]
+    public bool Now { get; set; }
 }
 
 public sealed class LaunchOptions

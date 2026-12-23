@@ -42,7 +42,7 @@ public static class ActionCatalog
     public static ActionArgs ToArgs(ActionEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return new ActionArgs(entry.Key, entry.Launch is null ? null : EntryRules.ToSpec(entry.Launch));
+        return new ActionArgs(entry.Key, entry.Launch is null ? null : EntryRules.ToSpec(entry.Launch), entry.Package, entry.Now);
     }
 
     public static ActionArgs ToArgs(AdHocActionRequest request)
@@ -52,6 +52,6 @@ public static class ActionCatalog
         var launch = l is null ? null
             : new Ops.LaunchSpec(l.Component, l.Action, l.Data,
                 l.Extras is { Count: > 0 } ? new Dictionary<string, string>(l.Extras) : null, l.ForceStop);
-        return new ActionArgs(string.IsNullOrEmpty(request.Key) ? null : request.Key, launch);
+        return new ActionArgs(string.IsNullOrEmpty(request.Key) ? null : request.Key, launch, request.Package, request.Now);
     }
 }

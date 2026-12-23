@@ -270,6 +270,25 @@ public sealed partial class ModeSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task StopClosesTheAppThenSleepsWhenTheEndActionsSayClosePackageThenSleep()
+    {
+        _options.Modes["dash"].End =
+        [
+            new ActionEntry { Action = "close", Package = "com.example.app" },
+            new ActionEntry { Action = "sleep" },
+        ];
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var started = Mutations(DashSerial).Count;
+
+        await sup.StopAsync("dash", Bounded);
+
+        var ended = Mutations(DashSerial).Skip(started).ToList();
+        Assert.Equal(["shell input keyevent KEYCODE_HOME", "shell am kill com.example.app", "shell input keyevent KEYCODE_SLEEP"], ended);
+        Assert.DoesNotContain("com.example.app", _dash.RunningPackages);
+    }
+
+    [Fact]
     public async Task StopRunsEndActionsAndMarksInactive()
     {
         var sup = Supervisor();

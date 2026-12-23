@@ -71,7 +71,7 @@ public sealed class RoutingTests : IDisposable
 
     public static TheoryData<string> EveryCommand =>
     [
-        "devices", "status", "wake tv", "sleep tv", "key tv K", "launch tv --component a/.B",
+        "devices", "status", "wake tv", "sleep tv", "home tv", "close tv com.simhub.client --now", "key tv K", "launch tv --component a/.B",
         "recheck tv", "mode start movie --infinite", "mode stop movie", "mode action movie dim",
     ];
 
@@ -152,6 +152,22 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal("Woke tv." + Environment.NewLine, r.Out);
         Assert.True(_context!.RanWithoutDaemon);
         Assert.Equal(Note("wake tv"), r.Err);
+    }
+
+    [Theory]
+    [InlineData("home tv", "Took tv to the home screen.")]
+    [InlineData("close tv com.simhub.client --now", "Closed com.simhub.client on tv.")]
+    public async Task WithNoDaemonHomeAndCloseRunLocally(string command, string message)
+    {
+        var tv = _adb.AddDevice("SER1");
+
+        var r = await Run(NoDaemon("connect"), command.Split(' '));
+
+        Assert.Equal(0, r.Exit);
+        Assert.NotEmpty(tv.ShellCalls);
+        Assert.Equal(message + Environment.NewLine, r.Out);
+        Assert.True(_context!.RanWithoutDaemon);
+        Assert.Equal(Note(command.Split(' ')[0] + " tv"), r.Err);
     }
 
     [Fact]

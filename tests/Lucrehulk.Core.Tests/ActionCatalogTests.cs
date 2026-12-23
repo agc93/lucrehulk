@@ -20,9 +20,8 @@ public sealed class ActionCatalogTests
         ["wake"] = new(new() { Action = "wake" }),
         ["sleep"] = new(new() { Action = "sleep" }),
         ["home"] = new(new() { Action = "home" }),
-        // Invalid is null: a package cannot be carried by AdHocActionRequest or ActionEntry yet, so invalid packages are
-        // checked at the surface level once they can (see CloseAction.Check tests in HomeCloseOpsTests for now).
-        ["close"] = new(new() { Action = "close" }),
+        ["close"] = new(new() { Action = "close" }, "package",
+            new() { Action = "close", Package = "-x" }),
         ["key"] = new(new() { Action = "key", Key = "KEYCODE_HOME" }, "key", new() { Action = "key", Key = "-x" }),
         ["launch"] = new(new() { Action = "launch", Launch = new() { Component = Component } }, "launch",
             new() { Action = "launch", Launch = new() }),
@@ -31,7 +30,8 @@ public sealed class ActionCatalogTests
     public static TheoryData<string> Names => [.. ActionCatalog.All.Select(a => a.Name)];
 
     private static AdHocActionRequest ToRequest(ActionEntry e) =>
-        new(e.Action!, e.Key, e.Launch is null ? null : new LaunchRequest(e.Launch.Component, e.Launch.Action, e.Launch.Data, null, false), false);
+        new(e.Action!, e.Key, e.Launch is null ? null : new LaunchRequest(e.Launch.Component, e.Launch.Action, e.Launch.Data, null, false), false,
+            e.Package, e.Now);
 
     [Fact]
     public void EveryActionHasARow() =>
@@ -78,7 +78,7 @@ public sealed class ActionCatalogTests
         var server = new FakeAdbServer();
         var device = server.AddDevice("SER1");
         device.AddKnownComponent(Component);
-        device.FocusedComponent = Component; // close with no package closes the app in front
+        if (name == "close") device.FocusedComponent = Component; // the row names no package that is running; close the app in front
         await action.RunAsync(ops, device, valid, Ct);
         Assert.NotEmpty(device.ShellCalls);
 
@@ -90,5 +90,26 @@ public sealed class ActionCatalogTests
         Assert.Equal(problem, EntryRules.CheckAction(row.Invalid));
         var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => AdHocActions.BuildAsync(ops, ToRequest(row.Invalid)));
         Assert.Equal(ErrorCodes.BadRequest, ex.Code);
+    }
+}
+
+public sealed class AdHocActionRequestWireTests
+{
+    [Fact]
+    public void ARequestWithoutThePackageAndNowFieldsStillDeserializes()
+    {
+        var r = System.Text.Json.JsonSerializer.Deserialize<AdHocActionRequest>(
+            """{"action":"wake","force":true}""", LucrehulkJson.Options)!;
+        Assert.Equal(new AdHocActionRequest("wake", null, null, true), r);
+    }
+
+    [Fact]
+    public void PackageAndNowRoundTripAsCamelCase()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new AdHocActionRequest("close", null, null, false, "a.b", true), LucrehulkJson.Options);
+        Assert.Contains("\"package\":\"a.b\"", json);
+        Assert.Contains("\"now\":true", json);
+        Assert.Equal(new AdHocActionRequest("close", null, null, false, "a.b", true),
+            System.Text.Json.JsonSerializer.Deserialize<AdHocActionRequest>(json, LucrehulkJson.Options));
     }
 }

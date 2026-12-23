@@ -49,6 +49,8 @@ public static class CliApp
         config.AddCommand<StatusCommand>("status").WithDescription("Show devices and modes.");
         config.AddCommand<WakeCommand>("wake").WithDescription("Wake a device.");
         config.AddCommand<SleepCommand>("sleep").WithDescription("Put a device to sleep.");
+        config.AddCommand<HomeCommand>("home").WithDescription("Wake a device and go to its home screen.");
+        config.AddCommand<CloseCommand>("close").WithDescription("Close an app (the one in front if none is named): gracefully, or immediately with --now.");
         config.AddCommand<KeyCommand>("key").WithDescription("Send a key event to a device.");
         config.AddCommand<LaunchCommand>("launch").WithDescription("Launch an app or intent on a device.");
         config.AddCommand<RecheckCommand>("recheck").WithDescription("Ask the daemon to re-check a device now.");

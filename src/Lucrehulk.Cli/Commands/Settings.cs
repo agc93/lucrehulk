@@ -36,6 +36,17 @@ public class ActionSettings : DeviceSettings
     public bool Force { get; init; }
 }
 
+public sealed class CloseSettings : ActionSettings
+{
+    [CommandArgument(1, "[package]")]
+    [Description("The package to close; the app in front if omitted.")]
+    public string? Package { get; init; }
+
+    [CommandOption("--now")]
+    [Description("Force-stop the app at once instead of closing it gracefully.")]
+    public bool Now { get; init; }
+}
+
 public sealed class KeySettings : ActionSettings
 {
     [CommandArgument(1, "<keycode>")]

@@ -15,8 +15,9 @@ public sealed class DispatcherTests : IDisposable
 
     private static CancellationToken Bounded => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
 
-    private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null, bool force = false) =>
-        new(action, key, launch, force);
+    private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null, bool force = false,
+        string? package = null, bool now = false) =>
+        new(action, key, launch, force, package, now);
 
     private static async Task<LucrehulkApiException> CodeOf(Task t) => await Assert.ThrowsAsync<LucrehulkApiException>(() => t);
 
@@ -189,6 +190,34 @@ public sealed class DispatcherTests : IDisposable
         var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req(action, key), Bounded));
 
         Assert.Equal("bad_request", ex.Code);
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("-x")]
+    [InlineData("a b")]
+    [InlineData("a;id")]
+    [InlineData("")]
+    [InlineData("nodot")]
+    public async Task ACloseOfAHostilePackageIsABadRequestAndNothingIsSent(string package)
+    {
+        foreach (var now in new[] { false, true })
+        {
+            var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("close", package: package, now: now), Bounded));
+
+            Assert.Equal("bad_request", ex.Code);
+        }
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Fact]
+    public async Task HomeOnAnOfflineDeviceIsUnavailableAndNothingIsSent()
+    {
+        _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("home"), Bounded));
+
+        Assert.Equal("device_unavailable", ex.Code);
         Assert.Empty(_s.Dash.ShellCalls);
     }
 
