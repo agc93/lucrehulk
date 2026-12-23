@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Lucrehulk.Core.Adb;
 
 namespace Lucrehulk.Core.Contracts;
@@ -5,10 +6,12 @@ namespace Lucrehulk.Core.Contracts;
 /// <summary>
 /// An ad-hoc action on one device. <see cref="Action"/> is the name of an action in the action catalogue; the other
 /// fields are the arguments that action reads (<see cref="Package"/> and <see cref="Now"/> are for <c>close</c>) and
-/// are optional on the wire.
+/// are optional on the wire. They are left out when they hold their default, because a daemon from before they existed
+/// rejects unknown members.
 /// </summary>
 public sealed record AdHocActionRequest(string Action, string? Key, LaunchRequest? Launch, bool Force,
-    string? Package = null, bool Now = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? Package = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Now = false);
 
 public sealed record LaunchRequest(string? Component, string? Action, string? Data,
     Dictionary<string, string>? Extras, bool ForceStop);

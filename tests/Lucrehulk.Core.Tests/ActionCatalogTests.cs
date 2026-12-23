@@ -120,6 +120,16 @@ public sealed class AdHocActionRequestWireTests
     }
 
     [Fact]
+    public void ARequestWithoutPackageAndNowLeavesThemOffTheWire()
+    {
+        // A daemon from before close rejects unknown members, so the fields are sent only when they carry a value.
+        var json = System.Text.Json.JsonSerializer.Serialize(new AdHocActionRequest("wake", null, null, false), LucrehulkJson.Options);
+        Assert.DoesNotContain("\"package\"", json);
+        Assert.DoesNotContain("\"now\"", json);
+        Assert.Equal("""{"action":"wake","key":null,"launch":null,"force":false}""", json);
+    }
+
+    [Fact]
     public void PackageAndNowRoundTripAsCamelCase()
     {
         var json = System.Text.Json.JsonSerializer.Serialize(new AdHocActionRequest("close", null, null, false, "a.b", true), LucrehulkJson.Options);
