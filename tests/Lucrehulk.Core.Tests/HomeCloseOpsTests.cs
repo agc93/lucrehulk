@@ -534,6 +534,21 @@ public sealed class HomeCloseOpsTests
         Assert.Equal($"close {App}", action.Describe(new ActionArgs(Package: App)));
     }
 
+    [Theory]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public async Task CloseAction_CheckRefusesTheSystemPackages_WithTheRuntimeMessage(string package)
+    {
+        var problem = ActionCatalog.TryGet("close")!.Check(new ActionArgs(Package: package));
+        Assert.Equal(("package", EntryRules.NeverClosed(package)), (problem!.Value.Field, problem.Value.Message));
+
+        // The same message when the package is the one in front.
+        _device.AddKnownComponent($"{package}/.Main");
+        _device.FocusedComponent = $"{package}/.Main";
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Equal(EntryRules.NeverClosed(package), ex.Message);
+    }
+
     [Fact]
     public async Task Close_PropagatesCancellation_DuringAWait()
     {

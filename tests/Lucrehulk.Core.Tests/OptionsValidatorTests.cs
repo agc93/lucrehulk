@@ -252,6 +252,17 @@ public sealed class OptionsValidatorTests
         Assert.Equal(["modes:ddu:end:0:package: Invalid package '-x'."], OptionsValidator.Validate(o));
     }
 
+    [Theory]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public void Validate_CloseOfANeverClosedPackage_NamesThePackageFieldAndSaysWhy(string package)
+    {
+        var o = Valid();
+        o.Modes["ddu"].End = [new ActionEntry { Action = "close", Package = package }];
+
+        Assert.Equal([$"modes:ddu:end:0:package: {package} is part of the system and is never closed"], OptionsValidator.Validate(o));
+    }
+
     [Fact]
     public void Validate_HomeAndCloseEntries_ReturnNoErrors()
     {

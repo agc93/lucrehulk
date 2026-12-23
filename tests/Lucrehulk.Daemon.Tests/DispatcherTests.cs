@@ -210,6 +210,23 @@ public sealed class DispatcherTests : IDisposable
         Assert.Empty(_s.Dash.ShellCalls);
     }
 
+    [Theory]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public async Task ACloseOfANeverClosedPackageIsABadRequestSayingWhyAndNothingIsSent(string package)
+    {
+        _s.Dash.StartProcess(package);
+        foreach (var now in new[] { false, true })
+        {
+            var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("close", package: package, now: now), Bounded));
+
+            Assert.Equal("bad_request", ex.Code);
+            Assert.Equal($"{package} is part of the system and is never closed", ex.Message);
+        }
+        Assert.Empty(_s.Dash.ShellCalls);
+        Assert.Contains(package, _s.Dash.RunningPackages);
+    }
+
     [Fact]
     public async Task ACloseWithNowForceStopsWithoutHomeOrKill()
     {

@@ -548,16 +548,18 @@ public sealed class LocalClientTests
     }
 
     [Theory]
-    [InlineData("key", "KEYCODE_X; id", null)]
-    [InlineData("launch", null, "-S")]
-    [InlineData("reboot", null, null)]
-    public async Task AnInvalidRequestIsABadRequestAndNothingIsSent(string action, string? key, string? component)
+    [InlineData("key", "KEYCODE_X; id", null, null)]
+    [InlineData("launch", null, "-S", null)]
+    [InlineData("reboot", null, null, null)]
+    [InlineData("close", null, null, "a;id")]
+    [InlineData("close", null, null, "com.android.systemui")]
+    public async Task AnInvalidRequestIsABadRequestAndNothingIsSent(string action, string? key, string? component, string? package)
     {
         var tablet = _adb.AddDevice("SER1");
         var launch = component is null ? null : new LaunchRequest(component, null, null, null, false);
 
         var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
-            Client().RunActionAsync("tablet", new AdHocActionRequest(action, key, launch, false), Ct));
+            Client().RunActionAsync("tablet", new AdHocActionRequest(action, key, launch, false, package), Ct));
 
         Assert.Equal(ErrorCodes.BadRequest, ex.Code);
         Assert.Empty(tablet.ShellCalls);

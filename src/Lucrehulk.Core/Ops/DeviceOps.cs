@@ -124,9 +124,6 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
             throw new DeviceOperationException($"am {verb} {package} failed (exit {result.ExitCode}): {Output(result)}");
     }
 
-    // "android" only matters on the in-front path: a given "android" has no dot and is rejected earlier by IsPackageName.
-    private static readonly string[] NeverClose = ["android", "com.android.systemui"];
-
     /// <summary>
     /// Closes an app. <paramref name="package"/> null means the app in front. Refuses the system packages and the home
     /// app. <paramref name="now"/> force-stops at once; otherwise the app is sent home (only if it holds focus),
@@ -187,8 +184,9 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
             target = packages[0];
         }
 
-        if (NeverClose.Contains(target))
-            throw new DeviceOperationException($"{target} is part of the system and is never closed");
+        // A given system package is refused earlier (CloseAction.Check); this catches the one in front.
+        if (Config.EntryRules.IsNeverClosed(target))
+            throw new DeviceOperationException(Config.EntryRules.NeverClosed(target));
         if (!Config.EntryRules.IsPackageName(target))
             throw new DeviceOperationException($"nothing to close: the focused window '{target}' is not an app package");
         var home = await GetHomePackageAsync(d, ct);

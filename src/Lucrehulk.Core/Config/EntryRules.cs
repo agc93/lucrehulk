@@ -48,6 +48,14 @@ public static partial class EntryRules
 
     public static string InvalidPackage(string? package) => $"Invalid package '{package}'.";
 
+    /// <summary>
+    /// The packages <c>close</c> never ends on any device: the Android system process (<c>android</c>) and System UI. An
+    /// ordinal match on the exact names. (The home app is never closed either, but which app that is depends on the device.)
+    /// </summary>
+    public static bool IsNeverClosed(string? package) => package is "android" or "com.android.systemui";
+
+    public static string NeverClosed(string package) => $"{package} is part of the system and is never closed";
+
     public static bool IsSettingNamespace(string? ns) => ns is "system" or "secure" or "global";
 
     public static string InvalidSettingNamespace(string? ns) =>
