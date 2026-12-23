@@ -370,6 +370,17 @@ public sealed class HomeCloseOpsTests
     }
 
     [Fact]
+    public async Task Close_Graceful_OfABackgroundApp_SkipsHomeAndKills()
+    {
+        StartForegroundApp();
+        _device.FocusedComponent = "com.ss.squarehome2/com.ss.squarehome2.MainActivity"; // the app is running but something else has focus
+        await CloseAsync(App);
+        Assert.Equal([$"am kill {App}"], Mutations());
+        Assert.DoesNotContain(App, _device.RunningPackages);
+        Assert.Empty(_device.ForceStopped);
+    }
+
+    [Fact]
     public async Task Close_ForegroundAppWithNoPackage_IsClosed()
     {
         StartForegroundApp();
