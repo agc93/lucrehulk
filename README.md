@@ -1,6 +1,6 @@
 # lucrehulk
 
-Lucrehulk keeps Android devices (phones and tablets used as dashboards, teleprompters and similar) in a known state while you need them. You describe *modes* in a configuration file: which devices, which states to hold (screen awake, `adb reverse` rules, a given app in the foreground, a system setting) and what to do when the mode ends. A small user daemon, `lucrehulkd`, talks to the adb server, applies the states, re-checks them on an interval and whenever a device reconnects, and ends the mode when its lease runs out. The `lucrehulk` command-line tool starts and stops modes and sends one-off commands to the daemon over a Unix socket.
+Lucrehulk keeps Android devices (phones and tablets used as dashboards, teleprompters and similar) in a known state while you need them. You describe *modes* in a configuration file: which devices, which states to hold (screen awake, `adb reverse` rules, a given app in the foreground, a system setting) and what to do when the mode ends. A small user daemon, `lucrehulkd`, talks to the adb server, applies the states, re-checks them on an interval and whenever a device reconnects, and ends the mode when its lease runs out. The `lucrehulk` command-line tool starts and stops modes and sends one-off commands to the daemon over a Unix socket. The one-off commands (`devices`, `status`, `wake`, `sleep`, `home`, `close`, `key`, `launch`) also work without the daemon; see [Using lucrehulk without the daemon](#using-lucrehulk-without-the-daemon).
 
 > Linux only.
 
@@ -115,7 +115,7 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 
 **Give an action-only launch a `focus` in a `foreground` state.** Without one it can never be checked, so it is launched again at every check: a browser showing a URL reloads it every `check_interval` (every 10 seconds by default), and with `force_stop` the app restarts each time. `end` entries and named actions run once, so they need no `focus`.
 
-An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
+An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `home`, `close` (optionally with `package = "com.example.app"`, and `now = true` to force-stop at once; see [Home and close](#home-and-close)), `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`): every one-off device command (`wake`, `sleep`, `home`, `close`, `key`, `launch`) is also valid as an `end` entry or a named action. If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
 
 A `launch` table has:
 
@@ -138,7 +138,7 @@ At start the daemon checks, and exits with status 1 and a message naming the key
 - `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` with a port from 1 to 65535.
 - `foreground` has a `launch`; every `launch` (in `keep`, `end` and named actions) has a `component` or an `action`; a component is `package` or `package/Activity` made of letters, digits, `_`, `.` and `$`; an action and every extras key use letters, digits, `_` and `.`; none may start with `-`.
 - `setting` has `namespace` (`system`, `secure` or `global`), `key` (letters, digits, `_`, `.`) and `value`.
-- Every `end` entry and named action is `wake`, `sleep`, `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.
+- Every `end` entry and named action is `wake`, `sleep`, `home`, `close` (with an optional `package` that is an Android package name: a letter first, then letters, digits and `_`, with at least one `.`, and not `com.android.systemui`, which is never closed; and an optional `now`, true or false), `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.
 
 ### Files and directories
 
@@ -158,30 +158,78 @@ A `state.json` that is not valid JSON or not a valid state is moved aside to `st
 lucrehulk <command> [options]
 ```
 
-Every command also accepts `--wait <duration>` (for example `10s`, `2m`, `500ms`): keep retrying for that long while the daemon socket does not accept connections, useful right after login. Without it the command fails at once.
+Every command also accepts these options:
+
+- `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `home`, `close`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the adb server and the device to be online (including a serial adb does not list yet). With the daemon running, `--wait` does not wait for a configured device: the daemon answers at once when it is not online. It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
+- `--quiet`: hide the note printed after a run without the daemon and the progress lines for starting adb. Errors and warnings are always printed.
 
 | Command | Does |
 |---|---|
-| `devices` | Lists configured devices: name, serial, connection (`Offline`, `Unauthorized`, `Online`) and the mode that owns each. |
-| `status` | The device table and a table of every mode with its state, lease expiry, per-device connection, whether the states are satisfied and the last error. |
+| `devices` | Lists configured devices: name, serial, connection (`Offline`, `Unauthorized`, `Online`) and the mode that owns each. Without the daemon it also lists the devices adb sees that are not configured, with `-` as the name. |
+| `status` | The device table and a table of every mode with its state, lease expiry, per-device connection, whether the states are satisfied and the last error. Without the daemon the CLI cannot see which modes are active (it does not read the daemon's state); each configured mode is listed as not active. |
 | `wake <device>` | Wakes the device. |
 | `sleep <device>` | Puts the device to sleep. |
+| `home <device>` | Wakes the device, then presses HOME. See [Home and close](#home-and-close). |
+| `close <device> [<package>]` | Closes an app: `<package>`, or the app in front if none is given. Graceful by default; option `--now` force-stops it at once. See [Home and close](#home-and-close). |
 | `key <device> <keycode>` | Sends an Android key code, for example `KEYCODE_HOME`. |
 | `launch <device>` | Launches an app or intent. Options: `--component <COMPONENT>`, `--action <ACTION>`, `--data <URI>`, `--extra <KEY=VALUE>` (repeatable), `--force-stop`. |
-| `recheck <device>` | Asks the daemon to check the device's mode states now and re-apply what is missing. Does nothing for a device that is not in an active mode. |
-| `mode start <mode>` | Starts a mode. Requires exactly one of `--lease <duration>` or `--infinite`. A lease is at most 366 days. |
-| `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. |
-| `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active; if none of its devices is online the command fails (exit 1) and nothing is sent. |
+| `recheck <device>` | Asks the daemon to check the device's mode states now and re-apply what is missing. Does nothing for a device that is not in an active mode. Needs the daemon. |
+| `mode start <mode>` | Starts a mode. Requires exactly one of `--lease <duration>` or `--infinite`. A lease is at most 366 days. Needs the daemon. |
+| `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. Needs the daemon. |
+| `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active; if none of its devices is online the command fails (exit 1) and nothing is sent. Needs the daemon. |
 
-`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again). A `setting` the mode manages stays applied on the released device: its original value is restored only when the mode is later started and stopped again with that device.
+`wake`, `sleep`, `home`, `close`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again). A `setting` the mode manages stays applied on the released device: its original value is restored only when the mode is later started and stopped again with that device. Without the daemon nothing is refused and `--force` has no effect.
+
+### Home and close
+
+```sh
+lucrehulk home phone-a
+lucrehulk close phone-a                       # close the app in front
+lucrehulk close phone-a com.example.simhub    # close that app
+lucrehulk close phone-a com.example.simhub --now
+```
+
+`home` wakes the device first and waits up to 5 seconds for it to report awake; if it does not, the command fails and presses nothing. Then it presses HOME. It cannot get past a lock screen: on a locked device the key does nothing useful.
+
+`close` closes the package you name, or the app in front when you name none. By default it closes the app gracefully:
+
+1. If the app is not running, it succeeds and does nothing.
+2. If the app is currently in front, it presses HOME and waits up to 2 seconds for the app to leave the foreground.
+3. It asks Android to kill the app (`am kill`, which only ends apps that are in the background) and waits up to 2 seconds for it to be gone.
+4. If the app is still running, it force-stops it (`am force-stop`).
+
+With `--now` it force-stops the app straight away and does nothing else. A force-stopped app stays stopped until it is launched again, and receives no broadcasts in the meantime.
+
+`close` refuses (exit 1, nothing is closed) when nothing is in front (a lock screen or a system window has focus), when two apps are in front (the two displays of a foldable: name the one you mean), when the target is the home app, `com.android.systemui` or `android`, and when no package is named and the home app cannot be determined (for example when no default launcher is set, so HOME resolves to the system chooser): name the package then. A named `com.android.systemui` or `android` is refused before anything is sent to the device, and is a configuration error in an `end` entry or a named action.
+
+Every one-off device command (`wake`, `sleep`, `home`, `close`, `key`, `launch`) is also valid as a mode `end` entry or a named action, for example `end = [{ action = "close", package = "com.example.simhub" }, { action = "sleep" }]` or `{ action = "home" }`. In a request to the daemon's API, the ad-hoc action request takes the same optional `package` and `now`.
+
+### Using lucrehulk without the daemon
+
+`devices`, `status`, `wake`, `sleep`, `home`, `close`, `key` and `launch` work when no daemon is running. `mode start`, `mode stop`, `mode action` and `recheck` always need the daemon and fail with exit code 2 when it cannot be reached.
+
+**Routing.** The CLI always tries the daemon first. It runs the command itself only when it could not connect to the daemon at all (the socket is missing, refuses or rejects the connection, does not accept within 2 seconds, or `XDG_RUNTIME_DIR` is not set to an absolute path), or, for `wake`/`sleep`/`home`/`close`/`key`/`launch`, when the daemon answers that it does not know the device argument and the argument is not in the CLI's configuration. A daemon that accepted the connection and then failed or timed out is an error (exit 2), never a local run, and a device or mode command is never sent again after its connection was lost (`devices` and `status` may be re-read).
+
+**The device argument** is a configured name, a configured serial or, when there is no daemon or the daemon does not know the argument, a serial that adb lists right now. A serial that adb lists needs no configuration: with no config file at all the commands work with just adb. An argument that is none of these is an unknown device (exit 4).
+
+**What a local run does.**
+
+- It reads the configuration like the daemon does; an invalid configuration is exit 1 with the key paths. It is only read when the command actually runs locally, so a broken configuration does not matter while the daemon answers, except for an argument the daemon does not know (the configuration is then read to tell whether it names that argument).
+- If adb is not running and `adb.start_command` is configured, it runs that command and prints `* adb server not running; starting it: ...` and `* adb server started` on standard error. A start command that does not exit within 30 seconds (one that runs the server in the foreground) delays the command by that long and prints a `warning:` line, which `--quiet` does not hide. Without a configuration there is no start command, so adb must already be running.
+- A device that is not online gets no command (exit 1). With `--wait` it first waits for the adb server to answer and the device to come online.
+- After a successful run, if the configuration defines any device or mode and no daemon answered, standard error gets `lucrehulk: daemon not running; ran '<command>' directly`. With no configuration there is no note. `--quiet` hides the note and the adb start lines, never an error.
+
+**Differences from the daemon.** Without the daemon nothing is refused and `--force` has no effect. When a request is both for an unknown device and invalid, the CLI reports the invalid request (exit 1); the daemon's own API reports the unknown device. Concurrent local runs are not coordinated; there is no queue.
+
+**Limitations.** The CLI decides that there is no daemon by whether it can reach the daemon's socket. Where it cannot while a daemon is running (a cron job, a `sudo` or ssh session with a different or unset `XDG_RUNTIME_DIR`, or a daemon that does not accept within the 2 second connect timeout), a one-off command runs locally and may touch a device that an active mode owns, because the daemon's refusal does not apply. Run the CLI as the daemon's user with the daemon's `XDG_RUNTIME_DIR`. The same physical device listed under two serials (USB and a TCP address) is not recognised as one device. Modes that were active when the daemon stopped stay active in its state and resume when it starts; a local run while it is stopped or restarting does not see them: it is not refused, and `status` shows them as not active.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | Usage error, a failed command (for example the device is not online, a device command failed) or any other error. |
-| 2 | The daemon is not running, `XDG_RUNTIME_DIR` is not set to an absolute path, or the daemon is not taking requests (it is starting up or stopping). |
+| 1 | Usage error, an invalid configuration (when the CLI needs to read it), a failed command (for example the device is not online, a device command failed) or any other error. |
+| 2 | A command that needs the daemon (`mode ...`, `recheck`) cannot reach it, or `XDG_RUNTIME_DIR` is not set to an absolute path for it; or the daemon accepted a connection but failed, timed out or is not taking requests (it is starting up or stopping). `devices`, `status`, `wake`, `sleep`, `home`, `close`, `key` and `launch` run without the daemon instead when it cannot be reached at all. |
 | 3 | Refused: the device belongs to an active mode (use `--force`), the mode conflicts with another active mode on the same device, or the mode is not active (`mode action`). |
 | 4 | Unknown device, mode or action name. |
 
@@ -239,11 +287,11 @@ See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for wha
 
 ## Troubleshooting
 
-**`The lucrehulk daemon is not running` (exit 2).** Start it with `systemctl --user start lucrehulkd` and look at `journalctl --user -u lucrehulkd`. Right after login, add `--wait 10s` to the command.
+**`The lucrehulk daemon is not running` (exit 2).** Only `mode ...` and `recheck` need the daemon; the other commands run without it (see [Using lucrehulk without the daemon](#using-lucrehulk-without-the-daemon)). Start it with `systemctl --user start lucrehulkd` and look at `journalctl --user -u lucrehulkd`. Right after login, add `--wait 10s` to the command.
 
 **The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths (including a state or action missing a required field, such as `reverse` without `ports`); exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
 
-**`XDG_RUNTIME_DIR must be set to an absolute path`.** The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
+**`XDG_RUNTIME_DIR must be set to an absolute path`.** (For `mode ...` and `recheck`; the other commands then run without the daemon, even if one is running, and such a local run is not refused by that daemon's modes: see Limitations under [Using lucrehulk without the daemon](#using-lucrehulk-without-the-daemon).) The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
 
 **A device shows `Unauthorized`.** The phone has not accepted this computer's adb key. Unlock the phone and accept the "Allow USB debugging" prompt. `Offline` means the adb server sees the device but it is not responding; replug it. If a device never comes back until the adb server restarts, restart the server (do not use `adb reconnect`, which can leave the server unable to see the device).
 
@@ -267,6 +315,19 @@ dotnet test --solution Lucrehulk.slnx
 Published sizes (Release, ReadyToRun, self-contained): `lucrehulk` about 88 MB and `lucrehulkd` about 108 MB per folder, most of it the .NET runtime (the daemon also carries ASP.NET Core).
 
 Startup time of `lucrehulk --help` from the published build, wall time over 10 runs on the development machine: minimum 118 ms, median 121 ms, maximum 133 ms.
+
+### Verify on the rig
+
+On 2026-12-23 these facts that `close` and `home` rely on were checked on one device, a Motorola Edge 50 Neo running Android 16 with a default launcher set: the output and exit codes of `pidof`, the output of the HOME `resolve-activity` command below, that `am kill` ends an app in the background but not the app in front, that `am force-stop` ends an app and succeeds silently when it is not running, that the lock screen's focused window is `NotificationShade` and HOME does nothing there, and that HOME does not wake a sleeping device. None of this was checked on another device model, another Android version or a foldable. Before relying on `close` or `home` on such a device, run these against it (replace `<package>` with an app you can start and stop):
+
+- `adb shell pidof <package>`: prints the process ids and exits 0 while the app runs, and exits 1 with no output when it does not. `close` uses this to tell whether the app is running.
+- `adb shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN`: the last line should be `package/.Activity` of your launcher. `close` uses it to refuse to close the home app.
+- Put an app in the background (open it, then press HOME), run `adb shell am kill <package>`, then `adb shell pidof <package>`: it should now exit 1. If the app is still running, the graceful close falls back to a force-stop on that device.
+- With the app in front, run `adb shell am kill <package>` and then `pidof` again: the app should still be running, because `am kill` does not end the foreground app.
+- On a foldable, open an app on each display and run `adb shell dumpsys window | grep mCurrentFocus`: it should list a focused window on each display. `close` without a package refuses in that case and asks you to name one.
+- On a foldable with an app open on each display, run `adb shell input keyevent KEYCODE_HOME` and note which display goes to the home screen. `home` and the graceful `close` press HOME without naming a display, so if HOME acts on one display only, a graceful close of an app on the other display cannot send it to the background and ends with a force-stop.
+- On a device with no default launcher set (more than one launcher installed and none chosen as the default), run the `resolve-activity` command above: it may print `android/com.android.internal.app.ResolverActivity`, the system chooser. lucrehulk then cannot tell which app is the home app and refuses `close` without a package.
+- For each app you close, check that `adb shell pidof <package>` prints its process ids while it runs. For an app whose process is not named after its package, `pidof` prints nothing even while it runs (look for its processes in `adb shell ps -A`), so a graceful close of it finds nothing running, does nothing and reports success; `--now` force-stops it regardless.
 
 ## Optional: udev rule
 

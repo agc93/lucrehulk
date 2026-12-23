@@ -38,6 +38,15 @@ public sealed class AdbServerClient(AdbOptions options, TimeSpan? shellTimeout =
         }
     }
 
+    public async Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
+    {
+        using var conn = await ConnectAsync(ct);
+        using var timeout = Timeout(ct);
+        await conn.SendAsync("host:devices-l", timeout.Token);
+        await conn.ReadStatusAsync(timeout.Token);
+        return AdbParsing.ParseDevices(await conn.ReadLengthPrefixedAsync(timeout.Token));
+    }
+
     public async IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(
         [EnumeratorCancellation] CancellationToken ct)
     {

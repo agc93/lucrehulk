@@ -17,10 +17,13 @@ public sealed class FakeClient : ILucrehulkClient
     public Func<Exception?> Fail { get; set; } = () => null;
     public IReadOnlyList<DeviceInfo> Devices { get; set; } = [];
     public StatusResponse Status { get; set; } = new([], []);
+    /// <summary>Runs on every call, e.g. to flip the flags of a <see cref="RunContext"/> as a local client would.</summary>
+    public Action? OnCall { get; set; }
 
     private void Record(string call)
     {
         Calls.Add(call);
+        OnCall?.Invoke();
         if (Fail() is { } e) throw e;
     }
 
@@ -42,7 +45,11 @@ public sealed record RunResult(int Exit, string Out, string Err);
 
 public static class Cli
 {
-    public static async Task<RunResult> RunAsync(ILucrehulkClient client, params string[] args)
+    public static Task<RunResult> RunAsync(ILucrehulkClient client, params string[] args) =>
+        RunAsync(_ => client, args);
+
+    /// <summary>Runs with a <see cref="RunContext"/> that the client factory can hold on to and flip the flags of.</summary>
+    public static async Task<RunResult> RunAsync(Func<RunContext, ILucrehulkClient> createClient, params string[] args)
     {
         var outWriter = new StringWriter();
         var err = new StringWriter();
@@ -54,7 +61,9 @@ public static class Cli
             Interactive = InteractionSupport.No,
         });
         console.Profile.Width = 200;
-        var exit = await CliApp.RunAsync(args, new CliOutput(console, err), client);
+        var output = new CliOutput(console, err);
+        var context = new RunContext(output);
+        var exit = await CliApp.RunAsync(args, output, createClient(context), context);
         return new RunResult(exit, outWriter.ToString(), err.ToString());
     }
 }
@@ -69,6 +78,11 @@ public sealed class StubServer : IDisposable
     private readonly Func<string, string, string, Reply> _handler;
     public string Path { get; }
     public List<string> Requests { get; } = [];
+    /// <summary>The request line and headers of every request, as received.</summary>
+    public List<string> Heads { get; } = [];
+    private int _connections;
+    /// <summary>The connections accepted so far.</summary>
+    public int Connections => Volatile.Read(ref _connections);
 
     public StubServer(Func<string, string, string, Reply> handler, string? path = null, bool listen = true)
     {
@@ -93,6 +107,7 @@ public sealed class StubServer : IDisposable
             while (!_cts.IsCancellationRequested)
             {
                 var s = await _listener.AcceptAsync(_cts.Token);
+                Interlocked.Increment(ref _connections);
                 _ = Task.Run(() => Serve(s));
             }
         }
@@ -120,7 +135,11 @@ public sealed class StubServer : IDisposable
                 var body = new byte[len];
                 for (var read = 0; read < len;) read += await stream.ReadAsync(body.AsMemory(read), _cts.Token);
                 var text = Encoding.UTF8.GetString(body);
-                lock (Requests) Requests.Add($"{parts[0]} {parts[1]} {text}");
+                lock (Requests)
+                {
+                    Requests.Add($"{parts[0]} {parts[1]} {text}");
+                    Heads.Add(head.ToString());
+                }
                 var reply = _handler(parts[0], parts[1], text);
                 if (reply.Drop) return;
                 if (reply.Delay is { } d) await Task.Delay(d, _cts.Token);

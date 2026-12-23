@@ -98,6 +98,68 @@ public sealed class AdbServerConnectorTests
     }
 
     [Fact]
+    public async Task StartCommandFails_ButAnotherStarterWonTheRace_IsReachable_NotReportedAsStarted()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        var runner = new FakeRunner(_ => { server.Reachable = true; return 1; });
+        var lines = new List<string>();
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "start-server"] }, runner, new FakeTimeProvider(), lines.Add);
+        Assert.True(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Null(c.LastFailure);
+        Assert.Equal(["adb server not running; starting it: adb start-server"], lines);
+    }
+
+    [Fact]
+    public async Task StartCommandFails_AndStillDown_KeepsTheExitCodeFailure()
+    {
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 7), new FakeTimeProvider());
+        Assert.False(await c.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Equal("start_command failed (exit code 7)", c.LastFailure);
+    }
+
+    [Fact]
+    public async Task Progress_StartThenStarted_InOrder()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        var lines = new List<string>();
+        var time = new FakeTimeProvider();
+        var runner = new FakeRunner(_ => { lines.Add("<ran>"); server.Reachable = true; return 0; });
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "-a", "start-server"] }, runner, time, lines.Add);
+        Assert.True(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+        Assert.Equal(["adb server not running; starting it: adb -a start-server", "<ran>", "adb server started"], lines);
+    }
+
+    [Fact]
+    public async Task Progress_OnFailure_OnlyTheFirstLine()
+    {
+        var lines = new List<string>();
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 0), time, lines.Add);
+        Assert.False(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+        Assert.Equal(["adb server not running; starting it: adb start-server"], lines);
+    }
+
+    [Fact]
+    public async Task Progress_NotCalledWhenReachableAtOnce_OrWhenRefused()
+    {
+        var lines = new List<string>();
+        var c = new AdbServerConnector(new FakeAdbServer(), new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => 0), new FakeTimeProvider(), lines.Add);
+        Assert.True(await c.TryEnsureReachableAsync(CancellationToken.None));
+        var refused = new AdbServerConnector(new FakeAdbServer { Reachable = false }, new AdbOptions { StartCommand = ["adb", "kill-server"] }, new FakeRunner(_ => 0), new FakeTimeProvider(), lines.Add);
+        Assert.False(await refused.TryEnsureReachableAsync(CancellationToken.None));
+        Assert.Empty(lines);
+    }
+
+    [Fact]
+    public async Task NullProgress_Works()
+    {
+        var server = new FakeAdbServer { Reachable = false };
+        var time = new FakeTimeProvider();
+        var c = new AdbServerConnector(server, new AdbOptions { StartCommand = ["adb", "start-server"] }, new FakeRunner(_ => { server.Reachable = true; return 0; }), time, null);
+        Assert.True(await Drive(c.TryEnsureReachableAsync(CancellationToken.None), time));
+    }
+
+    [Fact]
     public async Task RunnerThrows_ReturnsFalse_DoesNotCrash()
     {
         var runner = new FakeRunner(_ => throw new System.ComponentModel.Win32Exception("nope"));

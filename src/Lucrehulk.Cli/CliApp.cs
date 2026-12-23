@@ -1,5 +1,7 @@
 using Lucrehulk.Cli.Commands;
+using Lucrehulk.Cli.Local;
 using Lucrehulk.Core;
+using Lucrehulk.Core.Actions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -10,16 +12,21 @@ namespace Lucrehulk.Cli;
 public static class CliApp
 {
     /// <summary>
-    /// Runs the CLI. Without <paramref name="client"/> the real socket client is used, resolved lazily so that
-    /// help and usage errors work without a runtime directory.
+    /// Runs the CLI. Without <paramref name="client"/> the commands go to the daemon through its socket, or run locally
+    /// when there is no daemon to reach (<see cref="RoutingClient"/>); both are created on first use, so help and usage
+    /// errors need neither a runtime directory nor a config. A given <paramref name="client"/> is used as is.
     /// </summary>
     public static async Task<int> RunAsync(string[] args, CliOutput output, ILucrehulkClient? client = null,
-        CancellationToken ct = default)
+        RunContext? context = null, CancellationToken ct = default)
     {
+        var run = context ?? new RunContext(output);
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(output);
-        builder.Services.AddSingleton<ILucrehulkClient>(client ?? new LazySocketClient());
+        builder.Services.AddSingleton(run);
+        builder.Services.AddSingleton(client ?? new RoutingClient(
+            new LazyClient(() => new SocketLucrehulkClient(new LucrehulkPaths().SocketPath)),
+            () => LocalClientFactory.Create(run), run));
         builder.Services.AddSpectreCommandApp(Configure(output));
         try
         {
@@ -34,17 +41,22 @@ public static class CliApp
         }
     }
 
+    // The help text of a device verb is its action's description in the catalogue.
+    private static string Help(string name) => ActionCatalog.TryGet(name)!.Description;
+
     private static Action<IConfigurator> Configure(CliOutput output) => config =>
     {
         config.SetApplicationName("lucrehulk");
         config.ConfigureConsole(output.Out);
         config.PropagateExceptions();
-        config.AddCommand<DevicesCommand>("devices").WithDescription("List the configured devices.");
+        config.AddCommand<DevicesCommand>("devices").WithDescription("List the configured devices (without the daemon, also the other devices adb sees).");
         config.AddCommand<StatusCommand>("status").WithDescription("Show devices and modes.");
-        config.AddCommand<WakeCommand>("wake").WithDescription("Wake a device.");
-        config.AddCommand<SleepCommand>("sleep").WithDescription("Put a device to sleep.");
-        config.AddCommand<KeyCommand>("key").WithDescription("Send a key event to a device.");
-        config.AddCommand<LaunchCommand>("launch").WithDescription("Launch an app or intent on a device.");
+        config.AddCommand<WakeCommand>("wake").WithDescription(Help("wake"));
+        config.AddCommand<SleepCommand>("sleep").WithDescription(Help("sleep"));
+        config.AddCommand<HomeCommand>("home").WithDescription(Help("home"));
+        config.AddCommand<CloseCommand>("close").WithDescription(Help("close"));
+        config.AddCommand<KeyCommand>("key").WithDescription(Help("key"));
+        config.AddCommand<LaunchCommand>("launch").WithDescription(Help("launch"));
         config.AddCommand<RecheckCommand>("recheck").WithDescription("Ask the daemon to re-check a device now.");
         config.AddBranch("mode", mode =>
         {
@@ -54,27 +66,4 @@ public static class CliApp
             mode.AddCommand<ModeActionCommand>("action").WithDescription("Run a mode's named action.");
         });
     };
-}
-
-/// <summary>Creates the socket client on first use, so a missing XDG_RUNTIME_DIR surfaces as a command failure.</summary>
-internal sealed class LazySocketClient : ILucrehulkClient, IDisposable
-{
-    private readonly Lazy<SocketLucrehulkClient> _inner = new(() => new SocketLucrehulkClient(new LucrehulkPaths().SocketPath));
-
-    public Task<IReadOnlyList<Core.Contracts.DeviceInfo>> GetDevicesAsync(CancellationToken ct) => Run(c => c.GetDevicesAsync(ct));
-    public Task RunActionAsync(string device, Core.Contracts.AdHocActionRequest request, CancellationToken ct) => Run(c => c.RunActionAsync(device, request, ct));
-    public Task<Core.Contracts.ModeStatus> StartModeAsync(string mode, Core.Contracts.StartModeRequest request, CancellationToken ct) => Run(c => c.StartModeAsync(mode, request, ct));
-    public Task StopModeAsync(string mode, CancellationToken ct) => Run(c => c.StopModeAsync(mode, ct));
-    public Task RunModeActionAsync(string mode, string action, CancellationToken ct) => Run(c => c.RunModeActionAsync(mode, action, ct));
-    public Task<Core.Contracts.StatusResponse> GetStatusAsync(CancellationToken ct) => Run(c => c.GetStatusAsync(ct));
-    public Task RecheckAsync(string device, CancellationToken ct) => Run(c => c.RecheckAsync(device, ct));
-
-    // Resolve inside the task so XdgRuntimeDirUnsetException is a faulted task, not a synchronous throw.
-    private Task<T> Run<T>(Func<SocketLucrehulkClient, Task<T>> call) => Task.Run(() => call(_inner.Value));
-    private Task Run(Func<SocketLucrehulkClient, Task> call) => Task.Run(() => call(_inner.Value));
-
-    public void Dispose()
-    {
-        if (_inner.IsValueCreated) _inner.Value.Dispose();
-    }
 }

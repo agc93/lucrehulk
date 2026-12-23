@@ -36,6 +36,14 @@ public abstract class AdbServerContractTests
     }
 
     [Fact]
+    public async Task ListDevices_ContainsOnlineDevice()
+    {
+        var t = Create();
+        var list = await t.Server.ListDevicesAsync(TestContext.Current.CancellationToken);
+        Assert.Contains(new DeviceSnapshot(t.Serial, DeviceConnection.Online), list);
+    }
+
+    [Fact]
     public async Task AddReverse_ThenListContainsRule()
     {
         var t = Create();

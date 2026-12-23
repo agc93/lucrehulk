@@ -69,8 +69,6 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         foreach (var (key, value) in CommandLineEntries(args).Concat(ConfigOverrides ?? [])) layered[key] = value;
         var options = LoadOptions(paths.ConfigDir, layered);
         var time = TimeProvider ?? System.TimeProvider.System;
-        var adbFactory = AdbServerFactory ?? (o => new AdbServerClient(o));
-        var runner = ProcessRunner ?? new ProcessRunner(time);
 
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -87,9 +85,12 @@ public sealed class DaemonHostBuilder(string[]? args = null)
         services.AddSingleton(options);
         services.AddSingleton(time);
         services.AddSingleton(new DaemonStartupOptions(InitialDeviceListTimeout));
-        services.AddSingleton(_ => adbFactory(options.Adb));
-        services.AddSingleton(runner);
-        services.AddSingleton(sp => new AdbServerConnector(sp.GetRequiredService<IAdbServer>(), options.Adb, runner, time));
+        // Built on first use, inside the container, like the services that need it. No progress callback: the
+        // daemon logs the connector's outcome itself.
+        services.AddSingleton(_ => AdbServerAccess.Create(options.Adb, time, server: AdbServerFactory, runner: ProcessRunner));
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Server);
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Runner);
+        services.AddSingleton(sp => sp.GetRequiredService<AdbServerAccess>().Connector);
         services.AddSingleton(sp => new DeviceTracker(sp.GetRequiredService<IAdbServer>(),
             sp.GetRequiredService<AdbServerConnector>(), time, logger: sp.GetRequiredService<ILogger<DeviceTracker>>()));
         services.AddSingleton<IDeviceTracker>(sp => sp.GetRequiredService<DeviceTracker>());
@@ -161,47 +162,21 @@ public sealed class DaemonHostBuilder(string[]? args = null)
 
     private static LucrehulkOptions LoadOptions(string configDir, IEnumerable<KeyValuePair<string, string?>>? overrides)
     {
-        LucrehulkOptions options;
         try
         {
-            options = ConfigLoader.Load(configDir, overrides);
+            return ConfigLoader.LoadValidated(configDir, overrides);
         }
-        catch (InvalidDataException ex)
+        catch (ConfigException ex)
         {
-            // "Failed to load configuration from file '<path>'." plus the parser's own reason.
-            throw ConfigurationError($"{ex.Message} {Innermost(ex).Message}", ex);
+            throw ConfigurationError(ex);
         }
-        catch (InvalidOperationException ex)
-        {
-            throw ConfigurationError($"Invalid configuration: {ex.Message}", ex); // names the key path
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw ConfigurationError($"Cannot read the configuration in '{configDir}': {ex.Message}", ex);
-        }
-
-        var errors = OptionsValidator.Validate(options);
-        if (errors.Count > 0)
-        {
-            var noun = errors.Count == 1 ? "error" : "errors";
-            throw new DaemonStartupException(
-                $"Invalid configuration ({errors.Count} {noun}):" + string.Concat(errors.Select(e => (errors.Count == 1 ? " " : "\n  ") + OneLine(e))),
-                DaemonExitCodes.Configuration);
-        }
-        return options;
     }
+
+    private static DaemonStartupException ConfigurationError(ConfigException ex) =>
+        new(ex.Message, DaemonExitCodes.Configuration, ex.InnerException);
 
     private static DaemonStartupException ConfigurationError(string message, Exception inner) =>
-        new(OneLine(message), DaemonExitCodes.Configuration, inner);
-
-    private static Exception Innermost(Exception ex)
-    {
-        while (ex.InnerException is not null) ex = ex.InnerException;
-        return ex;
-    }
-
-    private static string OneLine(string s) =>
-        string.Join(' ', s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        ConfigurationError(ConfigException.SingleLine(message, inner));
 
     /// <summary>A state file that cannot be read is not fatal: the daemon starts with no persisted modes.</summary>
     private static PersistedState LoadState(StateStore store, string stateDir, ILogger logger)

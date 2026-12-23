@@ -21,7 +21,8 @@ public sealed class ExampleConfigTests : IDisposable
         Assert.Equal(["ddu", "teleprompter"], options.Modes.Keys.Order());
         Assert.Equal(["awake", "reverse", "foreground"], options.Modes["ddu"].Keep.Select(k => k.State));
         Assert.Equal("com.simhub.client/.MainActivity", options.Modes["ddu"].Keep[2].Launch?.Component);
-        Assert.Equal("sleep", Assert.Single(options.Modes["ddu"].End).Action);
+        Assert.Equal(["close", "sleep"], options.Modes["ddu"].End.Select(e => e.Action));
+        Assert.Equal("com.example.simhub", options.Modes["ddu"].End[0].Package);
         Assert.Equal("KEYCODE_DPAD_RIGHT", options.Modes["teleprompter"].Actions["next"].Key);
     }
 

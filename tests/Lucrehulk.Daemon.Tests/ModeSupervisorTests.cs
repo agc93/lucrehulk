@@ -270,6 +270,39 @@ public sealed partial class ModeSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task StopClosesTheAppThenSleepsWhenTheEndActionsSayClosePackageThenSleep()
+    {
+        _options.Modes["dash"].End =
+        [
+            new ActionEntry { Action = "close", Package = "com.example.app" },
+            new ActionEntry { Action = "sleep" },
+        ];
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var started = Mutations(DashSerial).Count;
+
+        await sup.StopAsync("dash", Bounded);
+
+        var ended = Mutations(DashSerial).Skip(started).ToList();
+        Assert.Equal(["shell input keyevent KEYCODE_HOME", "shell am kill com.example.app", "shell input keyevent KEYCODE_SLEEP"], ended);
+        Assert.DoesNotContain("com.example.app", _dash.RunningPackages);
+    }
+
+    [Fact]
+    public async Task StopForceStopsWithoutHomeWhenTheCloseEndActionSaysNow()
+    {
+        _options.Modes["dash"].End = [new ActionEntry { Action = "close", Package = "com.example.app", Now = true }];
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var started = Mutations(DashSerial).Count;
+
+        await sup.StopAsync("dash", Bounded);
+
+        Assert.Equal(["shell am force-stop com.example.app"], Mutations(DashSerial).Skip(started).ToList());
+        Assert.Contains("com.example.app", _dash.ForceStopped);
+    }
+
+    [Fact]
     public async Task StopRunsEndActionsAndMarksInactive()
     {
         var sup = Supervisor();
@@ -768,6 +801,8 @@ public sealed partial class ModeSupervisorTests : IDisposable
             lock (_calls) _calls.Add((serial, call));
             return Gate?.Invoke(serial, call) ?? Task.CompletedTask;
         }
+
+        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => inner.ListDevicesAsync(ct);
 
         public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
 

@@ -33,6 +33,8 @@ public sealed class DeviceTrackerTests : IAsyncDisposable
             return inner.IsReachableAsync(ct);
         }
 
+        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => inner.ListDevicesAsync(ct);
+
         public IAdbDevice GetDevice(string serial) => inner.GetDevice(serial);
 
         public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct)

@@ -125,6 +125,8 @@ internal sealed class RecordingServer(FakeAdbServer inner) : IAdbServer
         return _gate?.Invoke(serial, call, ct) ?? Task.CompletedTask;
     }
 
+    public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => inner.ListDevicesAsync(ct);
+
     public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
 
     public async IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(

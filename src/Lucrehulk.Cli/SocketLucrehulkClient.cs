@@ -8,9 +8,18 @@ using Lucrehulk.Core.Contracts;
 namespace Lucrehulk.Cli;
 
 /// <summary>Talks to the daemon over its Unix socket.</summary>
+/// <remarks>
+/// Only a request that never reached the daemon fails with <see cref="DaemonConnectException"/>. HttpClient resends a
+/// request on a new connection when its connection closes before an answer; such a resend is refused for anything
+/// but a read (the daemon may already have run the command), and a resend that cannot connect is a lost connection,
+/// not a failure to connect. A connection is never reused (each request asks the daemon to close it, and the pool
+/// keeps none), so every request, and every resend, goes through the connect step.
+/// </remarks>
 public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
 {
     private static readonly Uri BaseAddress = new("http://lucrehulk/");
+
+    private static readonly HttpRequestOptionsKey<Attempt> AttemptKey = new("lucrehulk.attempt");
 
     private readonly string _socketPath;
     private readonly HttpClient _http;
@@ -21,8 +30,10 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
         var connect = connectTimeout ?? TimeSpan.FromSeconds(2);
         var handler = new SocketsHttpHandler
         {
-            ConnectCallback = (_, ct) => ConnectAsync(connect, ct),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(1),
+            ConnectCallback = (context, ct) => ConnectAsync(context.InitialRequestMessage, connect, ct),
+            // Never reuse a connection, whatever the server does with Connection: close. A request sent on a reused
+            // connection that drops is resent by HttpClient on a new one, which would then pass for its first.
+            PooledConnectionLifetime = TimeSpan.Zero,
         };
         _http = new HttpClient(handler, disposeHandler: true)
         {
@@ -31,7 +42,26 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
         };
     }
 
-    private async ValueTask<Stream> ConnectAsync(TimeSpan timeout, CancellationToken ct)
+    private async ValueTask<Stream> ConnectAsync(HttpRequestMessage request, TimeSpan timeout, CancellationToken ct)
+    {
+        if (!request.Options.TryGetValue(AttemptKey, out var attempt) || attempt.FirstConnection())
+            return await OpenAsync(timeout, ct).ConfigureAwait(false);
+
+        // A second connection for the same request: HttpClient resending it after the first connection closed
+        // before an answer. The request reached the daemon then.
+        if (request.Method != HttpMethod.Get)
+            throw new ConnectionLostException("the connection closed before the daemon answered, and the request is not sent again");
+        try
+        {
+            return await OpenAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (DaemonConnectException e)
+        {
+            throw new ConnectionLostException($"the connection closed before the daemon answered, and reconnecting failed: {e.Message}");
+        }
+    }
+
+    private async ValueTask<Stream> OpenAsync(TimeSpan timeout, CancellationToken ct)
     {
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
@@ -118,6 +148,8 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
     private async Task<HttpResponseMessage> SendCoreAsync(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, path);
+        request.Headers.ConnectionClose = true; // the daemon closes it too: one connection per request
+        request.Options.Set(AttemptKey, new Attempt());
         if (body is not null)
         {
             // Buffered, so the request carries a Content-Length rather than being chunked.
@@ -198,4 +230,16 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
 
     private static DaemonUnavailableException TimedOut() =>
         new("The lucrehulk daemon did not respond (connection lost or timed out); the command may or may not have run.");
+
+    /// <summary>The connections made for one request.</summary>
+    private sealed class Attempt
+    {
+        private int _connections;
+
+        /// <summary>Counts a connection; true for the first.</summary>
+        public bool FirstConnection() => Interlocked.Increment(ref _connections) == 1;
+    }
+
+    /// <summary>A connection made for a request was lost: the request reached the daemon.</summary>
+    private sealed class ConnectionLostException(string message) : IOException(message);
 }

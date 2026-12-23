@@ -439,6 +439,8 @@ public sealed class UnixSocketApiTests : IAsyncLifetime
     {
         public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(true);
 
+        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct) => throw new NotSupportedException();
+
         public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) =>
             throw new NotSupportedException();
 

@@ -7,8 +7,12 @@ namespace Lucrehulk.Cli.Commands;
 public class CommonSettings : CommandSettings
 {
     [CommandOption("--wait <DURATION>")]
-    [Description("Wait up to this long (e.g. 10s) for the daemon socket to accept connections.")]
+    [Description("Wait up to this long (e.g. 10s): for the daemon socket (mode, recheck), or without the daemon for the adb server and the device to be online (wake, sleep, home, close, key, launch); no effect on devices and status.")]
     public string? Wait { get; init; }
+
+    [CommandOption("--quiet")]
+    [Description("Hide the 'ran without the daemon' note and adb start progress.")]
+    public bool Quiet { get; init; }
 
     public TimeSpan? WaitDuration => Durations.TryParse(Wait, out var d) ? d : null;
 
@@ -21,7 +25,7 @@ public class CommonSettings : CommandSettings
 public class DeviceSettings : CommonSettings
 {
     [CommandArgument(0, "<device>")]
-    [Description("The configured device name.")]
+    [Description("A configured device name or serial; without the daemon also a serial adb lists.")]
     public string Device { get; init; } = "";
 }
 
@@ -30,6 +34,17 @@ public class ActionSettings : DeviceSettings
     [CommandOption("--force")]
     [Description("Run the action even if the device belongs to an active mode.")]
     public bool Force { get; init; }
+}
+
+public sealed class CloseSettings : ActionSettings
+{
+    [CommandArgument(1, "[package]")]
+    [Description("The package to close; the app in front if omitted.")]
+    public string? Package { get; init; }
+
+    [CommandOption("--now")]
+    [Description("Force-stop the app at once instead of closing it gracefully.")]
+    public bool Now { get; init; }
 }
 
 public sealed class KeySettings : ActionSettings

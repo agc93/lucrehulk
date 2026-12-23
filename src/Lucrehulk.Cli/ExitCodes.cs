@@ -20,6 +20,8 @@ public static class ExitCodes
         {
             switch (e)
             {
+                case Core.Config.ConfigException cfg:
+                    return (Failure, cfg.Message);
                 case UsageException u:
                     return (Failure, u.Message);
                 case XdgRuntimeDirUnsetException:

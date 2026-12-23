@@ -14,7 +14,11 @@ namespace Lucrehulk.Adb;
 /// it running) and the server is probed as usual, so tracking still proceeds once it answers; the reason is reported
 /// in <see cref="LastFailure"/> or <see cref="LastWarning"/>.
 /// </remarks>
-public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IProcessRunner runner, TimeProvider time)
+/// <param name="progress">Told when the connector starts the server ("adb server not running; starting it: ...") and
+/// when the server then answers ("adb server started"); never called when the server is already up, and failures are
+/// reported through <see cref="LastFailure"/> instead.</param>
+public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IProcessRunner runner, TimeProvider time,
+    Action<string>? progress = null)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -46,6 +50,7 @@ public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IP
         string? stillRunning = null;
         try
         {
+            progress?.Invoke("adb server not running; starting it: " + string.Join(' ', argv));
             var exit = await runner.RunAsync(argv, ct);
             if (exit == ProcessRunner.StartFailed)
                 return Fail($"start_command could not be started (is '{argv[0]}' installed and on PATH?)");
@@ -53,7 +58,12 @@ public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IP
                 stillRunning = $"start_command did not exit within {(int)Math.Round(runner.WaitLimit.TotalSeconds)}s; "
                     + "it must start the server in the background (e.g. `adb start-server`), not run it";
             else if (exit != 0)
+            {
+                // Two starters can race: the loser exits non-zero although the server is now up. That is success,
+                // but a start this connector did not cause is not reported as "started".
+                if (await server.IsReachableAsync(ct)) return Reachable();
                 return Fail($"start_command failed (exit code {exit})");
+            }
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -67,6 +77,7 @@ public sealed class AdbServerConnector(IAdbServer server, AdbOptions options, IP
             if (await server.IsReachableAsync(ct))
             {
                 _lastWarning = stillRunning;
+                progress?.Invoke("adb server started");
                 return Reachable();
             }
         }

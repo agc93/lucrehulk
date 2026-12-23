@@ -244,6 +244,40 @@ public sealed class OptionsValidatorTests
     }
 
     [Fact]
+    public void Validate_CloseWithAHostilePackage_NamesThePackageField()
+    {
+        var o = Valid();
+        o.Modes["ddu"].End = [new ActionEntry { Action = "close", Package = "-x" }];
+
+        Assert.Equal(["modes:ddu:end:0:package: Invalid package '-x'."], OptionsValidator.Validate(o));
+    }
+
+    [Theory]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public void Validate_CloseOfANeverClosedPackage_NamesThePackageFieldAndSaysWhy(string package)
+    {
+        var o = Valid();
+        o.Modes["ddu"].End = [new ActionEntry { Action = "close", Package = package }];
+
+        Assert.Equal([$"modes:ddu:end:0:package: {package} is part of the system and is never closed"], OptionsValidator.Validate(o));
+    }
+
+    [Fact]
+    public void Validate_HomeAndCloseEntries_ReturnNoErrors()
+    {
+        var o = Valid();
+        o.Modes["ddu"].End =
+        [
+            new ActionEntry { Action = "home" },
+            new ActionEntry { Action = "close" },
+            new ActionEntry { Action = "close", Package = "com.example.app", Now = true },
+        ];
+
+        Assert.Empty(OptionsValidator.Validate(o));
+    }
+
+    [Fact]
     public void Validate_ValidEndAndNamedActions_ReturnNoErrors()
     {
         var o = Valid();

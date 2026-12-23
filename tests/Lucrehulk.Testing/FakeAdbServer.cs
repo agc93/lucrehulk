@@ -51,10 +51,21 @@ public sealed class FakeAdbServer : IAdbServer
         }
     }
 
-    /// <summary>When false, <see cref="IsReachableAsync"/> reports the server as down.</summary>
+    /// <summary>
+    /// When false, <see cref="IsReachableAsync"/> reports the server as down and <see cref="ListDevicesAsync"/> throws
+    /// like a refused connection.
+    /// </summary>
     public bool Reachable { get; set; } = true;
 
     public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(Reachable);
+
+    /// <summary>The current devices; when <see cref="Reachable"/> is false throws like a refused connection.</summary>
+    public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Reachable) throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+        lock (_gate) return Task.FromResult(Snapshot());
+    }
 
     public IAdbDevice GetDevice(string serial)
     {
