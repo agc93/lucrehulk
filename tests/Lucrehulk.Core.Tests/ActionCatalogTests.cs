@@ -12,21 +12,20 @@ public sealed class ActionCatalogTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private sealed record Row(string Field, ActionEntry Valid, ActionEntry Invalid);
+    private sealed record Row(ActionEntry Valid, string? Field = null, ActionEntry? Invalid = null);
 
     /// <summary>One valid and one invalid entry per action. A catalogued action without a row fails <see cref="EveryActionHasARow"/>.</summary>
     private static readonly Dictionary<string, Row> Table = new()
     {
-        ["wake"] = new("action", new() { Action = "wake" }, new() { Action = "wake" }),
-        ["sleep"] = new("action", new() { Action = "sleep" }, new() { Action = "sleep" }),
-        ["key"] = new("key", new() { Action = "key", Key = "KEYCODE_HOME" }, new() { Action = "key", Key = "-x" }),
-        ["launch"] = new("launch", new() { Action = "launch", Launch = new() { Component = Component } },
+        ["wake"] = new(new() { Action = "wake" }),
+        ["sleep"] = new(new() { Action = "sleep" }),
+        ["home"] = new(new() { Action = "home" }),
+        ["key"] = new(new() { Action = "key", Key = "KEYCODE_HOME" }, "key", new() { Action = "key", Key = "-x" }),
+        ["launch"] = new(new() { Action = "launch", Launch = new() { Component = Component } }, "launch",
             new() { Action = "launch", Launch = new() }),
     };
 
     public static TheoryData<string> Names => [.. ActionCatalog.All.Select(a => a.Name)];
-
-    private static bool HasInvalid(string name) => name is not ("wake" or "sleep");
 
     private static AdHocActionRequest ToRequest(ActionEntry e) =>
         new(e.Action!, e.Key, e.Launch is null ? null : new LaunchRequest(e.Launch.Component, e.Launch.Action, e.Launch.Data, null, false), false);
@@ -47,7 +46,7 @@ public sealed class ActionCatalogTests
 
     [Fact]
     public void UnknownMessageListsTheNames() =>
-        Assert.Equal("Unknown action. Use wake, sleep, launch or key.", ActionCatalog.UnknownMessage);
+        Assert.Equal("Unknown action. Use wake, sleep, home, launch or key.", ActionCatalog.UnknownMessage);
 
     [Fact]
     public void InfersTheShorthand()
@@ -79,7 +78,7 @@ public sealed class ActionCatalogTests
         await action.RunAsync(ops, device, valid, Ct);
         Assert.NotEmpty(device.ShellCalls);
 
-        if (!HasInvalid(name)) return;
+        if (row.Invalid is null) return;
         var invalid = ActionCatalog.ToArgs(row.Invalid);
         var problem = action.Check(invalid);
         Assert.NotNull(problem);

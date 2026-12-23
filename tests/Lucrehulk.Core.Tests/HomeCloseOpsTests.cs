@@ -270,4 +270,48 @@ public sealed class HomeCloseOpsTests
     [Fact]
     public void InvalidPackage_IsTheSharedMessage() =>
         Assert.Equal("Invalid package 'a b'.", EntryRules.InvalidPackage("a b"));
+
+    [Fact]
+    public async Task WaitUntilAwake_PropagatesCancellation_DuringTheWait()
+    {
+        _device.Wakefulness = FakeWakefulness.Dozing;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var wait = _ops.WaitUntilAwakeAsync(_device, cts.Token);
+        _time.Advance(DeviceOps.AwakePoll);
+        await Task.Yield();
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
+
+    [Fact]
+    public async Task Home_OnAnAwakeDevice_SendsOnlyHome()
+    {
+        _device.FocusedComponent = "a.b/.C";
+        await _ops.HomeAsync(_device, Ct);
+        Assert.Equal([new[] { "input", "keyevent", "KEYCODE_HOME" }], _device.ShellCalls.Where(c => c[0] == "input"));
+        Assert.Equal(1, _device.HomePressed);
+    }
+
+    [Fact]
+    public async Task Home_OnADozingDevice_WakesThenPressesHome()
+    {
+        _device.Wakefulness = FakeWakefulness.Dozing;
+        _device.FocusedComponent = "a.b/.C";
+        await _ops.HomeAsync(_device, Ct);
+        var keys = _device.ShellCalls.Where(c => c[0] == "input").Select(c => c[2]).ToList();
+        Assert.Equal(["KEYCODE_WAKEUP", "KEYCODE_HOME"], keys);
+        Assert.StartsWith("com.ss.squarehome2/", _device.FocusedComponent);
+    }
+
+    [Fact]
+    public async Task Home_OnADeviceThatStaysDozing_ThrowsAndSendsNoHome()
+    {
+        _device.Wakefulness = FakeWakefulness.Dozing;
+        _device.OnShell(c => c.Contains("KEYCODE_WAKEUP"), new ShellResult(0, "", ""));
+        var op = _ops.HomeAsync(_device, Ct);
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => RunWithClock(op.ContinueWith(t => { t.GetAwaiter().GetResult(); return true; }, TaskScheduler.Default), DeviceOps.AwakeWait * 3));
+        Assert.Equal("The device did not wake within 5 seconds; not pressing home.", ex.Message);
+        Assert.DoesNotContain(_device.ShellCalls, c => c.Contains("KEYCODE_HOME"));
+        Assert.Equal(0, _device.HomePressed);
+    }
 }

@@ -10,6 +10,7 @@ public static class ActionCatalog
     [
         new WakeAction(),
         new SleepAction(),
+        new HomeAction(),
         new LaunchAction(),
         new KeyAction(),
     ];

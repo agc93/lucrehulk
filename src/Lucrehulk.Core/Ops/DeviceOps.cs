@@ -26,6 +26,21 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
 
     public Task SleepAsync(IAdbDevice d, CancellationToken ct) => KeyAsync(d, "KEYCODE_SLEEP", ct);
 
+    /// <summary>
+    /// Goes to the home screen. HOME does not wake a sleeping device, so a device that is not awake is woken first; if it
+    /// never reports awake within <see cref="AwakeWait"/> nothing is sent.
+    /// </summary>
+    public async Task HomeAsync(IAdbDevice d, CancellationToken ct)
+    {
+        if (await GetWakefulnessAsync(d, ct) != Wakefulness.Awake)
+        {
+            await WakeAsync(d, ct);
+            if (!await WaitUntilAwakeAsync(d, ct))
+                throw new DeviceOperationException("The device did not wake within 5 seconds; not pressing home.");
+        }
+        await KeyAsync(d, "KEYCODE_HOME", ct);
+    }
+
     public async Task KeyAsync(IAdbDevice d, string keycode, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(keycode);
