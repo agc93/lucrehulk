@@ -7,7 +7,7 @@ namespace Lucrehulk.Cli.Commands;
 public class CommonSettings : CommandSettings
 {
     [CommandOption("--wait <DURATION>")]
-    [Description("Wait up to this long (e.g. 10s) for the daemon socket to accept connections.")]
+    [Description("Wait up to this long (e.g. 10s): for the daemon socket (mode, recheck), or without the daemon for the device to be online (wake, sleep, key, launch).")]
     public string? Wait { get; init; }
 
     [CommandOption("--quiet")]
