@@ -1,5 +1,6 @@
 using Lucrehulk.Core.Config;
 using Lucrehulk.Core.Contracts;
+using Lucrehulk.Core.Ops;
 
 namespace Lucrehulk.Core.Actions;
 
@@ -50,7 +51,7 @@ public static class ActionCatalog
         ArgumentNullException.ThrowIfNull(request);
         var l = request.Launch;
         var launch = l is null ? null
-            : new Ops.LaunchSpec(l.Component, l.Action, l.Data,
+            : new LaunchSpec(l.Component, l.Action, l.Data,
                 l.Extras is { Count: > 0 } ? new Dictionary<string, string>(l.Extras) : null, l.ForceStop);
         return new ActionArgs(string.IsNullOrEmpty(request.Key) ? null : request.Key, launch, request.Package, request.Now);
     }

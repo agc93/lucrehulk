@@ -8,7 +8,7 @@ internal sealed class KeyAction : IDeviceAction
 {
     public string Name => "key";
 
-    public string Description => "Send a key event to the device.";
+    public string Description => "Send a key event to a device.";
 
     public EntryRules.Problem? Check(ActionArgs args) =>
         args.Key is null ? new("key", EntryRules.KeyActionNeedsKey)

@@ -125,7 +125,11 @@ public class CommandTests
         var r = await Run(new FakeClient(), name, "--help");
         Assert.Equal(0, r.Exit);
         Assert.Contains($"lucrehulk {name}", r.Out);
+        // The help text comes from the catalogue (the help writer drops the final period and wraps long lines).
+        Assert.Contains(Flat(ActionCatalog.TryGet(name)!.Description.TrimEnd('.')), Flat(r.Out));
     }
+
+    private static string Flat(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     public static TheoryData<string> CatalogueNames => [.. ActionCatalog.Names];
 

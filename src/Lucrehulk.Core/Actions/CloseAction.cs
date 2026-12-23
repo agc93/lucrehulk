@@ -8,7 +8,7 @@ internal sealed class CloseAction : IDeviceAction
 {
     public string Name => "close";
 
-    public string Description => "Close an app (the one in front if none is named): gracefully by default, immediately with now.";
+    public string Description => "Close an app (the one in front if none is named): gracefully, or immediately with --now.";
 
     // The system packages are refused here, before any device traffic (checked before the pattern so that "android",
     // which has no dot, gets the reason). The home app depends on the device, so it is checked when the action runs.

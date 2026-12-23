@@ -8,7 +8,7 @@ internal sealed class SleepAction : IDeviceAction
 {
     public string Name => "sleep";
 
-    public string Description => "Put the device to sleep.";
+    public string Description => "Put a device to sleep.";
 
     public EntryRules.Problem? Check(ActionArgs args) => null;
 

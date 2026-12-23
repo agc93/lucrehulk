@@ -8,7 +8,7 @@ internal sealed class WakeAction : IDeviceAction
 {
     public string Name => "wake";
 
-    public string Description => "Wake the device.";
+    public string Description => "Wake a device.";
 
     public EntryRules.Problem? Check(ActionArgs args) => null;
 

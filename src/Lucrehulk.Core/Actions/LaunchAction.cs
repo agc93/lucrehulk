@@ -8,7 +8,7 @@ internal sealed class LaunchAction : IDeviceAction
 {
     public string Name => "launch";
 
-    public string Description => "Launch an app or intent on the device.";
+    public string Description => "Launch an app or intent on a device.";
 
     public EntryRules.Problem? Check(ActionArgs args) =>
         args.Launch is null ? new("launch", EntryRules.LaunchActionNeedsLaunch)

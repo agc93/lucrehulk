@@ -10,6 +10,7 @@ public interface IDeviceAction
     /// <summary>The lower-case name used in config, the API and the CLI.</summary>
     string Name { get; }
 
+    /// <summary>The one-line help text of the action's CLI verb.</summary>
     string Description { get; }
 
     /// <summary>The first problem with <paramref name="args"/> (config wording, config field name), or null.</summary>

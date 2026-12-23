@@ -8,7 +8,7 @@ internal sealed class HomeAction : IDeviceAction
 {
     public string Name => "home";
 
-    public string Description => "Wake the device if needed and go to the home screen.";
+    public string Description => "Wake a device and go to its home screen.";
 
     public EntryRules.Problem? Check(ActionArgs args) => null;
 

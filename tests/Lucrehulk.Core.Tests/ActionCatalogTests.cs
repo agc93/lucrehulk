@@ -63,6 +63,16 @@ public sealed class ActionCatalogTests
         Assert.Null(ActionCatalog.TryGet(null));
     }
 
+    [Theory]
+    [InlineData("wake", "Wake a device.")]
+    [InlineData("sleep", "Put a device to sleep.")]
+    [InlineData("home", "Wake a device and go to its home screen.")]
+    [InlineData("close", "Close an app (the one in front if none is named): gracefully, or immediately with --now.")]
+    [InlineData("key", "Send a key event to a device.")]
+    [InlineData("launch", "Launch an app or intent on a device.")]
+    public void DescriptionIsTheCliHelpText(string name, string description) =>
+        Assert.Equal(description, ActionCatalog.TryGet(name)!.Description);
+
     [Fact]
     public void UnknownMessageListsTheNames() =>
         Assert.Equal("Unknown action. Use wake, sleep, home, close, launch or key.", ActionCatalog.UnknownMessage);
