@@ -253,8 +253,75 @@ public sealed class LocalClientTests
         var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Drive(task));
 
         Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
-        Assert.True(_time.GetUtcNow() - start >= TimeSpan.FromSeconds(2));
+        var elapsed = _time.GetUtcNow() - start;
+        Assert.True(elapsed >= TimeSpan.FromSeconds(2), $"gave up after {elapsed}");
+        Assert.True(elapsed < TimeSpan.FromSeconds(2) + 2 * TimeSpan.FromMilliseconds(250), $"gave up after {elapsed}");
         Assert.Empty(tablet.ShellCalls);
+    }
+
+    [Fact]
+    public async Task CancellingDuringTheWaitStopsItAndSendsNothing()
+    {
+        var tablet = _adb.AddDevice("SER1", DeviceConnection.Offline);
+        _context.Wait = TimeSpan.FromSeconds(10);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var task = Client().RunActionAsync("tablet", Wake(), cts.Token);
+        _time.Advance(TimeSpan.FromMilliseconds(250)); // into the wait
+        await cts.CancelAsync();
+
+        // The fake clock does not move again: only the token can end the wait.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        _adb.SetConnection("SER1", DeviceConnection.Online);
+        Assert.Empty(tablet.ShellCalls);
+        Assert.Empty(_server.Devices);
+    }
+
+    [Fact]
+    public async Task WithWaitASerialAdbListsOnlyLaterIsWaitedForAndThenRuns()
+    {
+        _context.Wait = TimeSpan.FromSeconds(10);
+        var start = _time.GetUtcNow();
+        FakeDevice? other = null;
+
+        var task = Client(new LucrehulkOptions()).RunActionAsync("SER9", Wake(), Ct);
+        await Drive(task, () =>
+        {
+            if (other is null && _time.GetUtcNow() - start >= TimeSpan.FromSeconds(1)) other = _adb.AddDevice("SER9");
+        });
+
+        Assert.NotNull(other);
+        Assert.Equal([WakeArgv], other.ShellCalls);
+        Assert.Equal(["SER9"], _server.Devices);
+    }
+
+    [Fact]
+    public async Task WithoutWaitASerialAdbDoesNotListYetIsUnknownAtOnce()
+    {
+        var task = Client(new LucrehulkOptions()).RunActionAsync("SER9", Wake(), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => task);
+
+        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
+        Assert.Equal(1, _server.Lists);
+        Assert.Empty(_server.Devices);
+    }
+
+    [Fact]
+    public async Task WithWaitAnArgumentThatNeverResolvesIsUnknownAfterTheWaitAndNeverSentToAdb()
+    {
+        var tablet = _adb.AddDevice("SER1");
+        _context.Wait = TimeSpan.FromSeconds(2);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("x;y", Wake(), Ct);
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Drive(task));
+
+        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
+        Assert.True(_time.GetUtcNow() - start >= TimeSpan.FromSeconds(2));
+        Assert.True(_server.Lists > 1);
+        Assert.Empty(tablet.ShellCalls);
+        Assert.Empty(_server.Devices);
     }
 
     [Fact]

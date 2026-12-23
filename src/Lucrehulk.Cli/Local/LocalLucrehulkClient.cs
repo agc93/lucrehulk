@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Lucrehulk.Adb;
 using Lucrehulk.Core;
 using Lucrehulk.Core.Adb;
@@ -57,17 +58,17 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     }
 
     /// <summary>
-    /// Checks the request (before any adb traffic), resolves the device, waits up to <see cref="RunContext.Wait"/> for
-    /// it to be online (one look without a wait) and runs the command on it.
+    /// Checks the request (before any adb traffic), waits up to <see cref="RunContext.Wait"/> for the device to resolve
+    /// and be online (one look without a wait: a serial adb does not list yet may appear while waiting) and runs the
+    /// command on it.
     /// </summary>
     public async Task RunActionAsync(string device, AdHocActionRequest request, CancellationToken ct)
     {
         var run = await AdHocActions.BuildAsync(ops, request).ConfigureAwait(false);
         await WithAdbAsync(async () =>
         {
-            var list = await ListAsync(ct).ConfigureAwait(false);
+            var list = await WaitReadyAsync(device, ct).ConfigureAwait(false);
             var (_, serial) = Resolve(device, list);
-            list = await WaitOnlineAsync(serial, list, ct).ConfigureAwait(false);
             await AdHocActions.RunAsync(run, server, list, device, serial, ct).ConfigureAwait(false);
             return true;
         }, ct).ConfigureAwait(false);
@@ -104,13 +105,19 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     private async Task<AdbList> ListAsync(CancellationToken ct) =>
         new(await server.ListDevicesAsync(ct).ConfigureAwait(false));
 
-    private (string? Name, string Serial) Resolve(string argument, AdbList list)
+    /// <summary>The resolution of <see cref="ResolveAsync"/> against one device list; false when it fails.</summary>
+    private bool TryResolve(string argument, AdbList list, out string? name, [NotNullWhen(true)] out string? serial)
     {
-        if (_devices.TryResolve(argument, out var name, out var serial)) return (name, serial);
-        if (list.Lists(argument)) return (null, argument);
-        throw new LucrehulkApiException(ErrorCodes.UnknownDevice,
-            $"Unknown device '{argument}' (not a configured name or a connected serial)");
+        if (_devices.TryResolve(argument, out name, out serial)) return true;
+        (name, serial) = (null, list.Lists(argument) ? argument : null);
+        return serial is not null;
     }
+
+    private (string? Name, string Serial) Resolve(string argument, AdbList list) =>
+        TryResolve(argument, list, out var name, out var serial)
+            ? (name, serial)
+            : throw new LucrehulkApiException(ErrorCodes.UnknownDevice,
+                $"Unknown device '{argument}' (not a configured name or a connected serial)");
 
     private Task<IReadOnlyList<DeviceInfo>> DevicesAsync(CancellationToken ct) =>
         WithAdbAsync(async () => Devices(await ListAsync(ct).ConfigureAwait(false)), ct);
@@ -128,11 +135,16 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
         ];
     }
 
-    /// <summary>Reads the device list again every <see cref="PollInterval"/> until the device is online or the wait is over.</summary>
-    private async Task<AdbList> WaitOnlineAsync(string serial, AdbList list, CancellationToken ct)
+    /// <summary>
+    /// Reads the device list, then again every <see cref="PollInterval"/> until the device resolves and is online or the
+    /// wait is over; returns the last list read.
+    /// </summary>
+    private async Task<AdbList> WaitReadyAsync(string device, CancellationToken ct)
     {
         var deadline = time.GetUtcNow() + (context.Wait ?? TimeSpan.Zero);
-        while (list.GetConnection(serial) != DeviceConnection.Online && time.GetUtcNow() < deadline)
+        var list = await ListAsync(ct).ConfigureAwait(false);
+        while (!(TryResolve(device, list, out _, out var serial) && list.GetConnection(serial) == DeviceConnection.Online)
+            && time.GetUtcNow() < deadline)
         {
             await Task.Delay(PollInterval, time, ct).ConfigureAwait(false);
             list = await ListAsync(ct).ConfigureAwait(false);
