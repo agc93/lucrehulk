@@ -15,7 +15,8 @@ port = 5037
 
 # Optional: a command (argv list, no shell) that starts the adb server. Each time the
 # daemon (re)connects and finds the server unreachable it runs the command, then waits up to
-# 10 seconds for the server to answer.
+# 10 seconds for the server to answer. The lucrehulk command runs it too when it works without the
+# daemon and the server is not running.
 # Leave this out when something else (a systemd unit, a login script) keeps the server running.
 # The command must start the server in the background and exit (adb start-server), not run it
 # in the foreground (adb nodaemon server): one that has not exited after 30s is left running
