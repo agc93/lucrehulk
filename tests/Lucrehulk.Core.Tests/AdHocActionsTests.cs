@@ -61,12 +61,12 @@ public sealed class AdHocActionsTests
     }
 
     [Theory]
-    [InlineData("key", null, "Action 'key' requires a key.")]
-    [InlineData("key", "", "Action 'key' requires a key.")]
-    [InlineData("launch", null, "Action 'launch' requires a launch object.")]
-    [InlineData("reboot", null, "Unknown action. Use wake, sleep, launch or key.")]
-    [InlineData("", null, "Unknown action. Use wake, sleep, launch or key.")]
-    [InlineData(null, null, "Unknown action. Use wake, sleep, launch or key.")]
+    [InlineData("key", null, "Action 'key' requires a Key.")]
+    [InlineData("key", "", "Action 'key' requires a Key.")]
+    [InlineData("launch", null, "Action 'launch' requires a Launch.")]
+    [InlineData("reboot", null, "Unknown action. Use wake, sleep, home, close, launch or key.")]
+    [InlineData("", null, "Unknown action. Use wake, sleep, home, close, launch or key.")]
+    [InlineData(null, null, "Unknown action. Use wake, sleep, home, close, launch or key.")]
     public async Task MissingOrUnknownPartsAreBadRequests(string? action, string? key, string message)
     {
         var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => AdHocActions.BuildAsync(_ops, Req(action!, key)));

@@ -46,9 +46,9 @@ serial = "0123456789ABCDEF"
 #
 # Lease behaviour: starting an active mode again only replaces its lease (the last caller wins);
 # nothing is re-applied. A device belongs to at most one active mode at a time. Ad-hoc commands
-# (wake, sleep, key, launch) on a device in an active mode are refused unless --force is given,
-# which releases that device from the mode first. Active modes and their leases survive a
-# daemon restart.
+# (wake, sleep, home, close, key, launch) on a device in an active mode are refused unless
+# --force is given, which releases that device from the mode first. Active modes and their
+# leases survive a daemon restart.
 [modes.ddu]
 devices = ["phone-a"]
 # check_interval = "5s"            # per-mode override of [daemon] check_interval
@@ -87,8 +87,13 @@ launch = { component = "com.simhub.client/.MainActivity" }
 # key = "screen_off_timeout"
 # value = "2147483647"             # the original value is restored when the mode ends
 
+# Replace the package with that of your SimHub app. Without a package, the app in front is closed.
 [[modes.ddu.end]]
-action = "sleep"                   # end actions: wake, sleep, key, launch
+action = "close"                   # end actions: wake, sleep, home, close, key, launch
+package = "com.example.simhub"
+
+[[modes.ddu.end]]
+action = "sleep"
 
 # A second mode on another device, with a named action that can be triggered while it is active:
 #   lucrehulk mode action teleprompter next

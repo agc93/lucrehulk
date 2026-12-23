@@ -19,8 +19,8 @@ public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutpu
 
     /// <summary>
     /// Whether --wait retries a failed connection to the daemon until the wait is over. True for the commands that
-    /// need the daemon; the ones that run locally without it override this with false (their --wait is a wait for the
-    /// device instead).
+    /// need the daemon; the ones that run locally without it derive from <see cref="AdHocCommand{TSettings}"/>, which
+    /// makes it false (their --wait is a wait for the device instead).
     /// </summary>
     protected virtual bool WaitsForDaemon => true;
 

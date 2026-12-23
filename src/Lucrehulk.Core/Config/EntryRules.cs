@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Lucrehulk.Core.Actions;
 using Lucrehulk.Core.Ops;
 
 namespace Lucrehulk.Core.Config;
@@ -24,6 +25,9 @@ public static partial class EntryRules
     [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
     private static partial Regex NamePattern();
 
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z")]
+    private static partial Regex PackagePattern();
+
     /// <summary>A problem with one field of an entry; <see cref="Field"/> is the configuration key it belongs to.</summary>
     public readonly record struct Problem(string Field, string Message);
 
@@ -37,6 +41,20 @@ public static partial class EntryRules
     public static bool IsKeycode(string keycode) => KeycodePattern().IsMatch(keycode);
 
     public static string InvalidKeycode(string keycode) => $"Invalid keycode '{keycode}'.";
+
+    /// <summary>An Android package name: at least one dot, letters/digits/underscore, starting with a letter, at most 255 characters.</summary>
+    public static bool IsPackageName(string? package) =>
+        package is { Length: > 0 and <= 255 } && PackagePattern().IsMatch(package);
+
+    public static string InvalidPackage(string? package) => $"Invalid package '{package}'.";
+
+    /// <summary>
+    /// The packages <c>close</c> never ends on any device: the Android system process (<c>android</c>) and System UI. An
+    /// ordinal match on the exact names. (The home app is never closed either, but which app that is depends on the device.)
+    /// </summary>
+    public static bool IsNeverClosed(string? package) => package is "android" or "com.android.systemui";
+
+    public static string NeverClosed(string package) => $"{package} is part of the system and is never closed";
 
     public static bool IsSettingNamespace(string? ns) => ns is "system" or "secure" or "global";
 
@@ -113,25 +131,10 @@ public static partial class EntryRules
     /// <summary>The first problem of an <c>end</c> entry or named action, or null.</summary>
     public static Problem? CheckAction(ActionEntry a)
     {
-        var kind = a.Action?.Trim().ToLowerInvariant();
-        switch (kind)
-        {
-            case "wake":
-            case "sleep":
-                return null;
-            case "launch":
-                return a.Launch is null ? new("launch", LaunchActionNeedsLaunch) : LaunchProblem(a.Launch);
-            case "key":
-                return a.Key is null ? new("key", KeyActionNeedsKey) : KeyProblem(a.Key);
-            case null or "":
-                if (a.Key is not null) return KeyProblem(a.Key);
-                if (a.Launch is not null) return LaunchProblem(a.Launch);
-                return new("action", EmptyAction);
-            default:
-                return new("action", UnknownAction(a.Action));
-        }
-
-        static Problem? KeyProblem(string key) => IsKeycode(key) ? null : new("key", InvalidKeycode(key));
-        static Problem? LaunchProblem(LaunchOptions l) => LaunchError(ToSpec(l)) is { } m ? new("launch", m) : null;
+        var name = ActionCatalog.InferName(a);
+        if (name is null) return new("action", EmptyAction);
+        return ActionCatalog.TryGet(name) is { } action
+            ? action.Check(ActionCatalog.ToArgs(a))
+            : new("action", UnknownAction(a.Action));
     }
 }

@@ -71,7 +71,7 @@ public sealed class RoutingTests : IDisposable
 
     public static TheoryData<string> EveryCommand =>
     [
-        "devices", "status", "wake tv", "sleep tv", "key tv K", "launch tv --component a/.B",
+        "devices", "status", "wake tv", "sleep tv", "home tv", "close tv com.simhub.client --now", "key tv K", "launch tv --component a/.B",
         "recheck tv", "mode start movie --infinite", "mode stop movie", "mode action movie dim",
     ];
 
@@ -152,6 +152,23 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal("Woke tv." + Environment.NewLine, r.Out);
         Assert.True(_context!.RanWithoutDaemon);
         Assert.Equal(Note("wake tv"), r.Err);
+    }
+
+    [Theory]
+    [InlineData("home tv", "Took tv to the home screen.", "input keyevent KEYCODE_HOME")]
+    [InlineData("close tv com.simhub.client --now", "Closed com.simhub.client on tv.", "am force-stop com.simhub.client")]
+    public async Task WithNoDaemonHomeAndCloseRunLocally(string command, string message, string sent)
+    {
+        var tv = _adb.AddDevice("SER1");
+
+        var r = await Run(NoDaemon("connect"), command.Split(' '));
+
+        Assert.Equal(0, r.Exit);
+        // The commands that change the device (the others only read it): home presses HOME, close --now force-stops.
+        Assert.Equal([sent], tv.ShellCalls.Where(c => c[0] is "input" or "am").Select(c => string.Join(' ', c)));
+        Assert.Equal(message + Environment.NewLine, r.Out);
+        Assert.True(_context!.RanWithoutDaemon);
+        Assert.Equal(Note(command.Split(' ')[0] + " tv"), r.Err);
     }
 
     [Fact]

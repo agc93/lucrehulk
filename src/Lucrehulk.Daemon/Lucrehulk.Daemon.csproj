@@ -20,6 +20,9 @@
     <ProjectReference Include="../Lucrehulk.Adb/Lucrehulk.Adb.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Lucrehulk.Daemon.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />

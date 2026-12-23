@@ -1,6 +1,7 @@
 using Lucrehulk.Cli.Commands;
 using Lucrehulk.Cli.Local;
 using Lucrehulk.Core;
+using Lucrehulk.Core.Actions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -40,6 +41,9 @@ public static class CliApp
         }
     }
 
+    // The help text of a device verb is its action's description in the catalogue.
+    private static string Help(string name) => ActionCatalog.TryGet(name)!.Description;
+
     private static Action<IConfigurator> Configure(CliOutput output) => config =>
     {
         config.SetApplicationName("lucrehulk");
@@ -47,10 +51,12 @@ public static class CliApp
         config.PropagateExceptions();
         config.AddCommand<DevicesCommand>("devices").WithDescription("List the configured devices (without the daemon, also the other devices adb sees).");
         config.AddCommand<StatusCommand>("status").WithDescription("Show devices and modes.");
-        config.AddCommand<WakeCommand>("wake").WithDescription("Wake a device.");
-        config.AddCommand<SleepCommand>("sleep").WithDescription("Put a device to sleep.");
-        config.AddCommand<KeyCommand>("key").WithDescription("Send a key event to a device.");
-        config.AddCommand<LaunchCommand>("launch").WithDescription("Launch an app or intent on a device.");
+        config.AddCommand<WakeCommand>("wake").WithDescription(Help("wake"));
+        config.AddCommand<SleepCommand>("sleep").WithDescription(Help("sleep"));
+        config.AddCommand<HomeCommand>("home").WithDescription(Help("home"));
+        config.AddCommand<CloseCommand>("close").WithDescription(Help("close"));
+        config.AddCommand<KeyCommand>("key").WithDescription(Help("key"));
+        config.AddCommand<LaunchCommand>("launch").WithDescription(Help("launch"));
         config.AddCommand<RecheckCommand>("recheck").WithDescription("Ask the daemon to re-check a device now.");
         config.AddBranch("mode", mode =>
         {

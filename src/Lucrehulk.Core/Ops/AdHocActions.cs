@@ -1,3 +1,4 @@
+using Lucrehulk.Core.Actions;
 using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Contracts;
 using Lucrehulk.Core.Devices;
@@ -22,18 +23,10 @@ public static class AdHocActions
     {
         ArgumentNullException.ThrowIfNull(ops);
         if (request is null) throw ApiErrors.BadRequest("A request body is required.");
-        Func<IAdbDevice, CancellationToken, Task> run = request.Action?.Trim().ToLowerInvariant() switch
-        {
-            "wake" => ops.WakeAsync,
-            "sleep" => ops.SleepAsync,
-            "key" => string.IsNullOrEmpty(request.Key)
-                ? throw ApiErrors.BadRequest("Action 'key' requires a key.")
-                : (d, t) => ops.KeyAsync(d, request.Key, t),
-            "launch" => request.Launch is null
-                ? throw ApiErrors.BadRequest("Action 'launch' requires a launch object.")
-                : LaunchCall(ops, request.Launch),
-            _ => throw ApiErrors.BadRequest("Unknown action. Use wake, sleep, launch or key."),
-        };
+        var action = ActionCatalog.TryGet(request.Action) ?? throw ApiErrors.BadRequest(ActionCatalog.UnknownMessage);
+        var args = ActionCatalog.ToArgs(request);
+        if (action.Check(args) is { } problem) throw ApiErrors.BadRequest(problem.Message);
+        Func<IAdbDevice, CancellationToken, Task> run = (d, t) => action.RunAsync(ops, d, args, t);
 
         try
         {
@@ -80,13 +73,6 @@ public static class AdHocActions
     {
         ArgumentNullException.ThrowIfNull(connections);
         if (connections.GetConnection(serial) != DeviceConnection.Online) throw ApiErrors.Unavailable(device);
-    }
-
-    private static Func<IAdbDevice, CancellationToken, Task> LaunchCall(DeviceOps ops, LaunchRequest l)
-    {
-        var spec = new LaunchSpec(l.Component, l.Action, l.Data,
-            l.Extras is { Count: > 0 } ? new Dictionary<string, string>(l.Extras) : null, l.ForceStop);
-        return (d, t) => ops.LaunchAsync(d, spec, t);
     }
 
     private sealed class RejectingDevice : IAdbDevice

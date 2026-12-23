@@ -27,6 +27,8 @@ public sealed class FakeDevice : IAdbDevice
     private readonly HashSet<string> _knownComponents = new(FocusFixtures.Keys);
     private readonly List<string> _forceStopped = [];
     private readonly Dictionary<string, string> _settings = [];
+    private readonly Dictionary<string, int> _processes = [];
+    private int _nextPid = 4100;
 
     internal FakeDevice(string serial, DeviceConnection connection)
     {
@@ -38,6 +40,39 @@ public sealed class FakeDevice : IAdbDevice
     public DeviceConnection Connection { get; internal set; }
     public FakeWakefulness Wakefulness { get; set; } = FakeWakefulness.Awake;
     public string FocusedComponent { get; set; } = HomeComponent;
+
+    /// <summary>The lock screen is showing: the focus is <c>NotificationShade</c> and <c>KEYCODE_HOME</c> does nothing.</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>Whether <c>am kill</c> actually ends a backgrounded app's processes (it does on the real device verified).</summary>
+    public bool KillWorks { get; set; } = true;
+
+    /// <summary>False makes <c>pidof</c> a missing command (exit 127), as on devices without it.</summary>
+    public bool PidofSupported { get; set; } = true;
+
+    /// <summary>The package the HOME intent resolves to; the default is the package of the existing home component.</summary>
+    public string HomePackage { get; set; } = HomeComponent.Split('/')[0];
+
+    /// <summary>How many times <c>KEYCODE_HOME</c> was sent (whether or not it had an effect).</summary>
+    public int HomePressed { get; private set; }
+
+    /// <summary>The packages with a live process.</summary>
+    public IReadOnlyList<string> RunningPackages { get { lock (_gate) return [.. _processes.Keys]; } }
+
+    /// <summary>Starts a process for <paramref name="package"/> (idempotent) and returns its pid.</summary>
+    public int StartProcess(string package)
+    {
+        lock (_gate) return StartProcessCore(package);
+    }
+
+    private int StartProcessCore(string package)
+    {
+        if (!_processes.TryGetValue(package, out var pid))
+            _processes[package] = pid = _nextPid++;
+        return pid;
+    }
+
+    private string ForegroundPackage => FocusedComponent.Contains('/') ? FocusedComponent.Split('/')[0] : "";
 
     /// <summary>
     /// How many focus reads (<c>dumpsys window</c>) after a successful <c>am start</c> still show the previous focus,
@@ -117,25 +152,25 @@ public sealed class FakeDevice : IAdbDevice
         }
     }
 
-    public Task<IReadOnlyList<PortRule>> ListReversesAsync(CancellationToken ct) => Locked(() => Reverses);
-    public Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct) => Locked(() => Forwards);
+    public Task<IReadOnlyList<PortRule>> ListReversesAsync(CancellationToken ct) => UnderLock(() => Reverses);
+    public Task<IReadOnlyList<PortRule>> ListForwardsAsync(CancellationToken ct) => UnderLock(() => Forwards);
 
     // Re-adding an existing rule is silent; a rule for the same device port (reverse) or host port (forward) is rebound.
     public Task AddReverseAsync(PortRule rule, CancellationToken ct) =>
-        Locked(() => { _reverses.RemoveAll(r => r.Device == rule.Device); _reverses.Add(rule); return 0; });
+        UnderLock(() => { _reverses.RemoveAll(r => r.Device == rule.Device); _reverses.Add(rule); return 0; });
 
     public Task AddForwardAsync(PortRule rule, CancellationToken ct) =>
-        Locked(() => { _forwards.RemoveAll(r => r.Host == rule.Host); _forwards.Add(rule); return 0; });
+        UnderLock(() => { _forwards.RemoveAll(r => r.Host == rule.Host); _forwards.Add(rule); return 0; });
 
     /// <summary>Removing an absent rule is a silent no-op, as with the real client.</summary>
     public Task RemoveReverseAsync(PortRule rule, CancellationToken ct) =>
-        Locked(() => _reverses.RemoveAll(r => r.Device == rule.Device));
+        UnderLock(() => _reverses.RemoveAll(r => r.Device == rule.Device));
 
     /// <summary>Removing an absent rule is a silent no-op, as with the real client.</summary>
     public Task RemoveForwardAsync(PortRule rule, CancellationToken ct) =>
-        Locked(() => _forwards.RemoveAll(r => r.Host == rule.Host));
+        UnderLock(() => _forwards.RemoveAll(r => r.Host == rule.Host));
 
-    private Task<T> Locked<T>(Func<T> action)
+    private Task<T> UnderLock<T>(Func<T> action)
     {
         lock (_gate)
         {
@@ -171,6 +206,17 @@ public sealed class FakeDevice : IAdbDevice
         {
             switch (m.Groups[1].Value)
             {
+                case "KEYCODE_HOME":
+                    HomePressed++;
+                    // On the lock screen HOME does nothing, and it never wakes a sleeping device (verified on a real device).
+                    if (!Locked && Wakefulness == FakeWakefulness.Awake)
+                    {
+                        FocusedComponent = HomePackage == HomeComponent.Split('/')[0]
+                            ? HomeComponent
+                            : $"{HomePackage}/{HomePackage}.MainActivity";
+                        StartProcessCore(HomePackage);
+                    }
+                    break;
                 case "KEYCODE_WAKEUP": Wakefulness = FakeWakefulness.Awake; break;
                 case "KEYCODE_SLEEP": Wakefulness = FakeWakefulness.Dozing; break; // real devices only reach Dozing
             }
@@ -193,6 +239,27 @@ public sealed class FakeDevice : IAdbDevice
         if (argv.Count >= 2 && argv[0] == "am" && argv[1] == "start")
             return AmStart(argv);
 
+        // Format verified on a real device (Android 16, 2026-12-23): pidof prints space-separated pids and exits 0, or
+        // prints nothing and exits 1; am kill and am force-stop are silent with exit 0, running or not.
+        if (argv is ["pidof", var pidPackage])
+        {
+            if (!PidofSupported) return new ShellResult(127, "", "/system/bin/sh: pidof: inaccessible or not found\n");
+            return _processes.TryGetValue(pidPackage, out var pid) ? Ok($"{pid}\n") : new ShellResult(1, "", "");
+        }
+        if (argv is ["am", "kill", var killPackage])
+        {
+            if (KillWorks && killPackage != ForegroundPackage) _processes.Remove(killPackage);
+            return Ok("");
+        }
+        if (argv is ["am", "force-stop", var stopPackage])
+        {
+            _processes.Remove(stopPackage);
+            _forceStopped.Add(stopPackage);
+            return Ok("");
+        }
+        if (argv.Count > 2 && argv[0] == "cmd" && argv[1] == "package" && argv[2] == "resolve-activity")
+            return Ok(Fixture("cmd-package-resolve-activity.home").Replace("com.ss.squarehome2", HomePackage, StringComparison.Ordinal));
+
         return Ok("");
     }
 
@@ -203,8 +270,13 @@ public sealed class FakeDevice : IAdbDevice
         if (component is null || !_knownComponents.Contains(component))
             return Ok($"Error: Activity class {{{component}}} does not exist.\n");
 
+        var package = component.Split('/')[0];
         if (argv.Contains("-S"))
-            _forceStopped.Add(component.Split('/')[0]);
+        {
+            _forceStopped.Add(package);
+            _processes.Remove(package);
+        }
+        StartProcessCore(package);
         if (FocusChangeDelayReads > 0)
         {
             _pendingFocus = component;
@@ -231,6 +303,7 @@ public sealed class FakeDevice : IAdbDevice
 
     // Components without a fixture (registered via AddKnownComponent) get a synthetic line in the real format.
     private string FocusText() =>
+        Locked ? Fixture("dumpsys-window-currentfocus.lockscreen") :
         FocusFixtures.TryGetValue(FocusedComponent, out var slug)
             ? Fixture("dumpsys-window-currentfocus." + slug)
             : $"  mCurrentFocus=Window{{1a2b3c u0 {FocusedComponent}}}\n";

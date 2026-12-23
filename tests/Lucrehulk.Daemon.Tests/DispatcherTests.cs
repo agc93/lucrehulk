@@ -15,8 +15,9 @@ public sealed class DispatcherTests : IDisposable
 
     private static CancellationToken Bounded => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
 
-    private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null, bool force = false) =>
-        new(action, key, launch, force);
+    private static AdHocActionRequest Req(string action, string? key = null, LaunchRequest? launch = null, bool force = false,
+        string? package = null, bool now = false) =>
+        new(action, key, launch, force, package, now);
 
     private static async Task<LucrehulkApiException> CodeOf(Task t) => await Assert.ThrowsAsync<LucrehulkApiException>(() => t);
 
@@ -189,6 +190,63 @@ public sealed class DispatcherTests : IDisposable
         var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req(action, key), Bounded));
 
         Assert.Equal("bad_request", ex.Code);
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("-x")]
+    [InlineData("a b")]
+    [InlineData("a;id")]
+    [InlineData("")]
+    [InlineData("nodot")]
+    public async Task ACloseOfAHostilePackageIsABadRequestAndNothingIsSent(string package)
+    {
+        foreach (var now in new[] { false, true })
+        {
+            var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("close", package: package, now: now), Bounded));
+
+            Assert.Equal("bad_request", ex.Code);
+        }
+        Assert.Empty(_s.Dash.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public async Task ACloseOfANeverClosedPackageIsABadRequestSayingWhyAndNothingIsSent(string package)
+    {
+        _s.Dash.StartProcess(package);
+        foreach (var now in new[] { false, true })
+        {
+            var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("close", package: package, now: now), Bounded));
+
+            Assert.Equal("bad_request", ex.Code);
+            Assert.Equal($"{package} is part of the system and is never closed", ex.Message);
+        }
+        Assert.Empty(_s.Dash.ShellCalls);
+        Assert.Contains(package, _s.Dash.RunningPackages);
+    }
+
+    [Fact]
+    public async Task ACloseWithNowForceStopsWithoutHomeOrKill()
+    {
+        _s.Dash.StartProcess("com.example.app");
+
+        await _s.Dispatcher.RunActionAsync("dash", Req("close", package: "com.example.app", now: true), Bounded);
+
+        Assert.Contains("com.example.app", _s.Dash.ForceStopped);
+        Assert.Equal(0, TestStack.Count(_s.Dash, "KEYCODE_HOME"));
+        Assert.Equal(0, TestStack.Count(_s.Dash, "am kill"));
+    }
+
+    [Fact]
+    public async Task HomeOnAnOfflineDeviceIsUnavailableAndNothingIsSent()
+    {
+        _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("dash", Req("home"), Bounded));
+
+        Assert.Equal("device_unavailable", ex.Code);
         Assert.Empty(_s.Dash.ShellCalls);
     }
 
