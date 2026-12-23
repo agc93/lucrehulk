@@ -96,11 +96,60 @@ public sealed class DispatcherTests : IDisposable
     }
 
     [Fact]
-    public async Task SerialIsNotADeviceName()
+    public async Task AnActionAddressedByAConfiguredSerialRuns()
     {
-        var ex = await CodeOf(_s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("wake"), Bounded));
+        await _s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("wake"), Bounded);
+
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
+        Assert.Empty(_s.Phone.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AnUnconfiguredSerialIsAnUnknownDevice()
+    {
+        _s.Fake.AddDevice("LOOSE1");
+        _s.Tracker.Set("LOOSE1", DeviceConnection.Online);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync("LOOSE1", Req("wake"), Bounded));
 
         Assert.Equal("unknown_device", ex.Code);
+        Assert.Equal("Unknown device 'LOOSE1'.", ex.Message);
+    }
+
+    [Fact]
+    public async Task AnActionBySerialOnADeviceOwnedByAnActiveModeIsRefused()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        var before = _s.Dash.ShellCalls.Count;
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("sleep"), Bounded));
+
+        Assert.Equal("device_in_mode", ex.Code);
+        Assert.Contains("'dash'", ex.Message);
+        Assert.Equal(before, _s.Dash.ShellCalls.Count);
+        Assert.True(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+    }
+
+    [Fact]
+    public async Task ForceBySerialReleasesTheDeviceFromItsModeThenRunsTheAction()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+
+        await _s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("sleep", force: true), Bounded);
+
+        Assert.False(_s.Supervisor.TryGetOwner(TestStack.DashSerial, out _));
+        Assert.Equal(1, TestStack.Count(_s.Dash, "KEYCODE_SLEEP"));
+    }
+
+    [Fact]
+    public async Task ADeviceAddressedBySerialThatIsNotOnlineIsUnavailable()
+    {
+        _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);
+
+        var ex = await CodeOf(_s.Dispatcher.RunActionAsync(TestStack.DashSerial, Req("wake"), Bounded));
+
+        Assert.Equal("device_unavailable", ex.Code);
+        Assert.Empty(_s.Dash.ShellCalls);
     }
 
     [Theory]
@@ -593,6 +642,17 @@ public sealed class DispatcherTests : IDisposable
 
         Assert.Equal(2, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
         Assert.Equal(FakeWakefulness.Awake, _s.Dash.Wakefulness);
+    }
+
+    [Fact]
+    public async Task RecheckAcceptsAConfiguredSerial()
+    {
+        await _s.Dispatcher.StartModeAsync("dash", new StartModeRequest("infinite"), Bounded);
+        _s.Dash.Wakefulness = FakeWakefulness.Dozing; // drift
+
+        await _s.Dispatcher.RecheckAsync(TestStack.DashSerial, Bounded);
+
+        Assert.Equal(2, TestStack.Count(_s.Dash, "KEYCODE_WAKEUP"));
     }
 
     [Fact]
