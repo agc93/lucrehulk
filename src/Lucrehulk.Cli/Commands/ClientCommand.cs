@@ -4,8 +4,11 @@ using Spectre.Console.Cli;
 
 namespace Lucrehulk.Cli.Commands;
 
-/// <summary>Runs a command against the daemon: honours --wait and Ctrl-C and maps failures to exit codes.</summary>
-public abstract class DaemonCommand<TSettings>(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
+/// <summary>
+/// Runs a command against an <see cref="ILucrehulkClient"/> (the daemon, or a local one when there is no daemon):
+/// honours --wait and Ctrl-C, notes a local run, and maps failures to exit codes.
+/// </summary>
+public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : AsyncCommand<TSettings> where TSettings : CommonSettings
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
@@ -14,12 +17,17 @@ public abstract class DaemonCommand<TSettings>(ILucrehulkClient client, CliOutpu
 
     protected CliOutput Output => output;
 
+    /// <summary>Whether --wait's connect-retry loop applies: only when the client is the daemon's socket.</summary>
+    protected virtual bool WaitsForDaemon => true;
+
     protected abstract Task RunAsync(TSettings settings, CancellationToken ct);
 
     public sealed override async Task<int> ExecuteAsync(CommandContext context, TSettings settings, CancellationToken cancellationToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
-        var deadline = settings.WaitDuration is { } wait ? DateTime.UtcNow + wait : (DateTime?)null;
+        run.Quiet = settings.Quiet;
+        run.Wait = settings.WaitDuration;
+        var deadline = WaitsForDaemon && run.Wait is { } wait ? DateTime.UtcNow + wait : (DateTime?)null;
         try
         {
             while (true)
@@ -27,6 +35,8 @@ public abstract class DaemonCommand<TSettings>(ILucrehulkClient client, CliOutpu
                 try
                 {
                     await RunAsync(settings, cts.Token);
+                    if (run is { RanLocally: true, ConfigDefined: true, Quiet: false })
+                        output.Err.WriteLine($"lucrehulk: daemon not running; ran '{Describe(context, settings)}' directly");
                     return ExitCodes.Ok;
                 }
                 catch (DaemonConnectException) when (deadline is { } d && DateTime.UtcNow + PollInterval < d)
@@ -47,4 +57,11 @@ public abstract class DaemonCommand<TSettings>(ILucrehulkClient client, CliOutpu
             return code;
         }
     }
+
+    private static string Describe(CommandContext context, TSettings settings) => settings switch
+    {
+        DeviceSettings d => $"{context.Name} {d.Device}",
+        ModeSettings m => $"mode {context.Name} {m.Mode}",
+        _ => context.Name,
+    };
 }

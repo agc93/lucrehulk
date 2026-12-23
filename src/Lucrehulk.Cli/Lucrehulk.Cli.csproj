@@ -14,6 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Lucrehulk.Core/Lucrehulk.Core.csproj" />
+    <ProjectReference Include="../Lucrehulk.Adb/Lucrehulk.Adb.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Jaahas.Spectre.Extensions.Hosting" Version="3.0.0" />

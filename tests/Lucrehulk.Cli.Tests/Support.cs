@@ -17,10 +17,13 @@ public sealed class FakeClient : ILucrehulkClient
     public Func<Exception?> Fail { get; set; } = () => null;
     public IReadOnlyList<DeviceInfo> Devices { get; set; } = [];
     public StatusResponse Status { get; set; } = new([], []);
+    /// <summary>Runs on every call, e.g. to flip the flags of a <see cref="RunContext"/> as a local client would.</summary>
+    public Action? OnCall { get; set; }
 
     private void Record(string call)
     {
         Calls.Add(call);
+        OnCall?.Invoke();
         if (Fail() is { } e) throw e;
     }
 
@@ -42,7 +45,11 @@ public sealed record RunResult(int Exit, string Out, string Err);
 
 public static class Cli
 {
-    public static async Task<RunResult> RunAsync(ILucrehulkClient client, params string[] args)
+    public static Task<RunResult> RunAsync(ILucrehulkClient client, params string[] args) =>
+        RunAsync(_ => client, args);
+
+    /// <summary>Runs with a <see cref="RunContext"/> that the client factory can hold on to and flip the flags of.</summary>
+    public static async Task<RunResult> RunAsync(Func<RunContext, ILucrehulkClient> createClient, params string[] args)
     {
         var outWriter = new StringWriter();
         var err = new StringWriter();
@@ -54,7 +61,9 @@ public static class Cli
             Interactive = InteractionSupport.No,
         });
         console.Profile.Width = 200;
-        var exit = await CliApp.RunAsync(args, new CliOutput(console, err), client);
+        var output = new CliOutput(console, err);
+        var context = new RunContext(output);
+        var exit = await CliApp.RunAsync(args, output, createClient(context), context);
         return new RunResult(exit, outWriter.ToString(), err.ToString());
     }
 }

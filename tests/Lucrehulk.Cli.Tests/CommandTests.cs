@@ -220,7 +220,7 @@ public class CommandTests
         try
         {
             Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "");
-            var r = await Cli.RunAsync(null!, "devices");
+            var r = await Cli.RunAsync((ILucrehulkClient)null!, "devices");
             Assert.Equal(2, r.Exit);
             Assert.Contains("XDG_RUNTIME_DIR", r.Err);
         }
@@ -324,5 +324,162 @@ public class CommandTests
         Assert.Equal(2, r.Exit);
         Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(5));
         Assert.Contains("not running", r.Err);
+    }
+
+    private static Task<RunResult> RunLocally(bool configDefined, FakeClient c, params string[] args) =>
+        Cli.RunAsync(ctx =>
+        {
+            c.OnCall = () => { ctx.RanLocally = true; ctx.ConfigDefined = configDefined; };
+            return c;
+        }, args);
+
+    [Fact]
+    public async Task A_local_run_with_config_notes_it_on_stderr_only()
+    {
+        var c = new FakeClient();
+        var r = await RunLocally(true, c, "wake", "tv");
+        Assert.Equal(0, r.Exit);
+        Assert.Equal("lucrehulk: daemon not running; ran 'wake tv' directly" + Environment.NewLine, r.Err);
+        Assert.DoesNotContain("lucrehulk:", r.Out);
+    }
+
+    [Fact]
+    public async Task A_local_devices_run_names_just_the_command()
+    {
+        var r = await RunLocally(true, new FakeClient(), "devices");
+        Assert.Contains("ran 'devices' directly", r.Err);
+    }
+
+    [Fact]
+    public async Task Quiet_hides_the_note()
+    {
+        var r = await RunLocally(true, new FakeClient(), "wake", "tv", "--quiet");
+        Assert.Equal(0, r.Exit);
+        Assert.Empty(r.Err);
+    }
+
+    [Fact]
+    public async Task No_note_without_a_config()
+    {
+        var r = await RunLocally(false, new FakeClient(), "wake", "tv");
+        Assert.Equal(0, r.Exit);
+        Assert.Empty(r.Err);
+    }
+
+    [Fact]
+    public async Task No_note_when_the_run_was_not_local()
+    {
+        var r = await Run(new FakeClient(), "wake", "tv");
+        Assert.Empty(r.Err);
+    }
+
+    [Fact]
+    public async Task No_note_after_a_failed_run_and_quiet_never_hides_the_error()
+    {
+        var c = new FakeClient { Fail = () => new LucrehulkApiException(ErrorCodes.UnknownDevice, "No such device 'tv'.") };
+        var r = await RunLocally(true, c, "wake", "tv", "--quiet");
+        Assert.Equal(4, r.Exit);
+        Assert.Contains("No such device 'tv'.", r.Err);
+        Assert.DoesNotContain("directly", r.Err);
+        var r2 = await RunLocally(true, c, "wake", "tv");
+        Assert.DoesNotContain("directly", r2.Err);
+    }
+
+    [Fact]
+    public async Task A_config_error_is_exit_1_with_its_text()
+    {
+        var c = new FakeClient { Fail = () => new Lucrehulk.Core.Config.ConfigException("bad config at line 3") };
+        var r = await Run(c, "devices", "--quiet");
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("bad config at line 3", r.Err);
+    }
+
+    [Fact]
+    public void Progress_writes_a_starred_line_to_stderr_unless_quiet()
+    {
+        var err = new StringWriter();
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), err));
+        ctx.Progress("adb server started");
+        Assert.Equal("* adb server started" + Environment.NewLine, err.ToString());
+        ctx.Quiet = true;
+        ctx.Progress("hidden");
+        Assert.DoesNotContain("hidden", err.ToString());
+    }
+
+    [Fact]
+    public void Progress_never_throws()
+    {
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), new ThrowingWriter()));
+        ctx.Progress("x");
+    }
+
+    private sealed class ThrowingWriter : TextWriter
+    {
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+        public override void Write(char value) => throw new IOException("broken pipe");
+        public override void Write(string? value) => throw new IOException("broken pipe");
+        public override void WriteLine(string? value) => throw new IOException("broken pipe");
+    }
+}
+
+public class LazyClientTests
+{
+    [Fact]
+    public async Task The_factory_is_not_called_until_first_use_and_every_method_forwards()
+    {
+        var calls = 0;
+        var fake = new FakeClient();
+        var lazy = new LazyClient(() => { calls++; return fake; });
+        Assert.Equal(0, calls);
+        var ct = TestContext.Current.CancellationToken;
+        await lazy.GetDevicesAsync(ct);
+        await lazy.RunActionAsync("tv", new AdHocActionRequest("wake", null, null, false), ct);
+        await lazy.StartModeAsync("movie", new StartModeRequest("infinite"), ct);
+        await lazy.StopModeAsync("movie", ct);
+        await lazy.RunModeActionAsync("movie", "dim", ct);
+        await lazy.GetStatusAsync(ct);
+        await lazy.RecheckAsync("tv", ct);
+        Assert.Equal(1, calls);
+        Assert.Equal(["devices", "action tv", "start movie", "stop movie", "modeaction movie dim", "status", "recheck tv"], fake.Calls);
+    }
+
+    [Fact]
+    public async Task A_throwing_factory_is_a_faulted_task_not_a_synchronous_throw()
+    {
+        var lazy = new LazyClient(() => throw new XdgRuntimeDirUnsetException());
+        var task = lazy.GetStatusAsync(TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<XdgRuntimeDirUnsetException>(() => task);
+    }
+
+    [Fact]
+    public void Dispose_disposes_a_created_inner_client_only()
+    {
+        var disposed = 0;
+        var untouched = new LazyClient(() => new DisposableClient(() => disposed++));
+        untouched.Dispose();
+        Assert.Equal(0, disposed);
+    }
+
+    [Fact]
+    public async Task Dispose_disposes_the_inner_client_once_created()
+    {
+        var disposed = 0;
+        var lazy = new LazyClient(() => new DisposableClient(() => disposed++));
+        await lazy.GetStatusAsync(TestContext.Current.CancellationToken);
+        lazy.Dispose();
+        Assert.Equal(1, disposed);
+    }
+
+    private sealed class DisposableClient(Action onDispose) : ILucrehulkClient, IDisposable
+    {
+        private readonly FakeClient _fake = new();
+        public Task<IReadOnlyList<DeviceInfo>> GetDevicesAsync(CancellationToken ct) => _fake.GetDevicesAsync(ct);
+        public Task RunActionAsync(string device, AdHocActionRequest request, CancellationToken ct) => _fake.RunActionAsync(device, request, ct);
+        public Task<ModeStatus> StartModeAsync(string mode, StartModeRequest request, CancellationToken ct) => _fake.StartModeAsync(mode, request, ct);
+        public Task StopModeAsync(string mode, CancellationToken ct) => _fake.StopModeAsync(mode, ct);
+        public Task RunModeActionAsync(string mode, string action, CancellationToken ct) => _fake.RunModeActionAsync(mode, action, ct);
+        public Task<StatusResponse> GetStatusAsync(CancellationToken ct) => _fake.GetStatusAsync(ct);
+        public Task RecheckAsync(string device, CancellationToken ct) => _fake.RecheckAsync(device, ct);
+        public void Dispose() => onDispose();
     }
 }

@@ -10,6 +10,10 @@ public class CommonSettings : CommandSettings
     [Description("Wait up to this long (e.g. 10s) for the daemon socket to accept connections.")]
     public string? Wait { get; init; }
 
+    [CommandOption("--quiet")]
+    [Description("Hide the 'ran without the daemon' note and adb start progress.")]
+    public bool Quiet { get; init; }
+
     public TimeSpan? WaitDuration => Durations.TryParse(Wait, out var d) ? d : null;
 
     public override ValidationResult Validate() =>

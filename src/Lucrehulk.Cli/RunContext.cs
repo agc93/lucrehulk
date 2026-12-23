@@ -1,0 +1,29 @@
+namespace Lucrehulk.Cli;
+
+/// <summary>State of one CLI run: the options every command shares and what the run did, for the closing note.</summary>
+public sealed class RunContext(CliOutput output)
+{
+    public bool Quiet { get; set; }
+
+    public TimeSpan? Wait { get; set; }
+
+    /// <summary>The command ran in this process rather than through the daemon.</summary>
+    public bool RanLocally { get; set; }
+
+    /// <summary>The config defines any device or mode.</summary>
+    public bool ConfigDefined { get; set; }
+
+    /// <summary>Writes a progress line to stderr unless quiet. Never throws: reporting must not change a command's result.</summary>
+    public void Progress(string line)
+    {
+        if (Quiet) return;
+        try
+        {
+            output.Err.WriteLine("* " + line);
+        }
+        catch (Exception)
+        {
+            // A broken stderr must not fail the command.
+        }
+    }
+}

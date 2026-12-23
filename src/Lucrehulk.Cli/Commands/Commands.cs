@@ -5,8 +5,8 @@ using Spectre.Console;
 
 namespace Lucrehulk.Cli.Commands;
 
-public sealed class DevicesCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<CommonSettings>(client, output, lifetime)
+public sealed class DevicesCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<CommonSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(CommonSettings settings, CancellationToken ct)
     {
@@ -15,8 +15,8 @@ public sealed class DevicesCommand(ILucrehulkClient client, CliOutput output, IH
     }
 }
 
-public sealed class StatusCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<CommonSettings>(client, output, lifetime)
+public sealed class StatusCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<CommonSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(CommonSettings settings, CancellationToken ct)
     {
@@ -26,8 +26,8 @@ public sealed class StatusCommand(ILucrehulkClient client, CliOutput output, IHo
     }
 }
 
-public sealed class WakeCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<ActionSettings>(client, output, lifetime)
+public sealed class WakeCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<ActionSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(ActionSettings s, CancellationToken ct)
     {
@@ -36,8 +36,8 @@ public sealed class WakeCommand(ILucrehulkClient client, CliOutput output, IHost
     }
 }
 
-public sealed class SleepCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<ActionSettings>(client, output, lifetime)
+public sealed class SleepCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<ActionSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(ActionSettings s, CancellationToken ct)
     {
@@ -46,8 +46,8 @@ public sealed class SleepCommand(ILucrehulkClient client, CliOutput output, IHos
     }
 }
 
-public sealed class KeyCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<KeySettings>(client, output, lifetime)
+public sealed class KeyCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<KeySettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(KeySettings s, CancellationToken ct)
     {
@@ -56,8 +56,8 @@ public sealed class KeyCommand(ILucrehulkClient client, CliOutput output, IHostA
     }
 }
 
-public sealed class LaunchCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<LaunchSettings>(client, output, lifetime)
+public sealed class LaunchCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<LaunchSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(LaunchSettings s, CancellationToken ct)
     {
@@ -68,8 +68,8 @@ public sealed class LaunchCommand(ILucrehulkClient client, CliOutput output, IHo
     }
 }
 
-public sealed class RecheckCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<DeviceSettings>(client, output, lifetime)
+public sealed class RecheckCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<DeviceSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(DeviceSettings s, CancellationToken ct)
     {
@@ -78,8 +78,8 @@ public sealed class RecheckCommand(ILucrehulkClient client, CliOutput output, IH
     }
 }
 
-public sealed class ModeStartCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<ModeStartSettings>(client, output, lifetime)
+public sealed class ModeStartCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<ModeStartSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(ModeStartSettings s, CancellationToken ct)
     {
@@ -89,8 +89,8 @@ public sealed class ModeStartCommand(ILucrehulkClient client, CliOutput output, 
     }
 }
 
-public sealed class ModeStopCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<ModeSettings>(client, output, lifetime)
+public sealed class ModeStopCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<ModeSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(ModeSettings s, CancellationToken ct)
     {
@@ -99,8 +99,8 @@ public sealed class ModeStopCommand(ILucrehulkClient client, CliOutput output, I
     }
 }
 
-public sealed class ModeActionCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime)
-    : DaemonCommand<ModeActionSettings>(client, output, lifetime)
+public sealed class ModeActionCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
+    : ClientCommand<ModeActionSettings>(client, output, lifetime, run)
 {
     protected override async Task RunAsync(ModeActionSettings s, CancellationToken ct)
     {
