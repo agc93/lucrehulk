@@ -51,7 +51,10 @@ public sealed class FakeAdbServer : IAdbServer
         }
     }
 
-    /// <summary>When false, <see cref="IsReachableAsync"/> reports the server as down.</summary>
+    /// <summary>
+    /// When false, <see cref="IsReachableAsync"/> reports the server as down and <see cref="ListDevicesAsync"/> throws
+    /// like a refused connection.
+    /// </summary>
     public bool Reachable { get; set; } = true;
 
     public Task<bool> IsReachableAsync(CancellationToken ct) => Task.FromResult(Reachable);

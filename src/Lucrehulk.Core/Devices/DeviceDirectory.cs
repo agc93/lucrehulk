@@ -73,8 +73,9 @@ public sealed class DeviceDirectory(LucrehulkOptions options)
     public IReadOnlyList<DeviceInfo> List(IDeviceConnections connections, Func<string, string?>? ownerOf = null,
         bool includeUnconfigured = false)
     {
-        var configured = options.Devices.OrderBy(d => d.Key, StringComparer.Ordinal).Select(d =>
-            new DeviceInfo(d.Key, d.Value.Serial, connections.GetConnection(d.Value.Serial), ownerOf?.Invoke(d.Value.Serial)))
+        var configured = options.Devices.OrderBy(d => d.Key, StringComparer.Ordinal)
+            .Select(d => new DeviceInfo(d.Key, d.Value.Serial, connections.GetConnection(d.Value.Serial),
+                ownerOf?.Invoke(d.Value.Serial)))
             .ToList();
         if (!includeUnconfigured) return configured;
 

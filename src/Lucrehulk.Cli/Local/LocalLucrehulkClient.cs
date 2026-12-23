@@ -12,8 +12,8 @@ namespace Lucrehulk.Cli.Local;
 /// <summary>
 /// Runs <c>devices</c>, <c>status</c> and the ad-hoc device commands in this process, straight against the adb server,
 /// for when no daemon is running. Built from the pieces the daemon uses: <see cref="DeviceDirectory"/> to resolve and
-/// list devices (given the adb device list, so a serial adb lists works too), <see cref="AdHocActions"/> to check and run a command, <see cref="ApiErrors"/> to report failures. Modes
-/// need the daemon.
+/// list devices (given the adb device list, so a serial adb lists works too), <see cref="AdHocActions"/> to check and
+/// run a command, <see cref="ApiErrors"/> to report failures. Modes need the daemon.
 /// </summary>
 /// <remarks>
 /// Every call that talks to adb first makes sure the server is reachable through <paramref name="connector"/> (which
@@ -86,8 +86,8 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
 
     /// <summary>
     /// Makes sure the adb server is reachable (which may start it, once; a problem that did not stop it is a warning),
-    /// then runs <paramref name="work"/>; failures are mapped like the daemon's. An unreachable server fails at once, unless <paramref name="waitsForServer"/>: then
-    /// <paramref name="work"/> runs anyway and waits for it.
+    /// then runs <paramref name="work"/>; failures are mapped like the daemon's. An unreachable server fails at once,
+    /// unless <paramref name="waitsForServer"/>: then <paramref name="work"/> runs anyway and waits for it.
     /// </summary>
     private async Task<T> WithAdbAsync<T>(Func<Task<T>> work, bool waitsForServer, CancellationToken ct)
     {

@@ -62,10 +62,7 @@ public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutpu
         }
     }
 
-    private static string Describe(CommandContext context, TSettings settings) => settings switch
-    {
-        DeviceSettings d => $"{context.Name} {d.Device}",
-        ModeSettings m => $"mode {context.Name} {m.Mode}",
-        _ => context.Name,
-    };
+    /// <summary>The command as the note names it: only devices, status and the device commands run without the daemon.</summary>
+    private static string Describe(CommandContext context, TSettings settings) =>
+        settings is DeviceSettings d ? $"{context.Name} {d.Device}" : context.Name;
 }

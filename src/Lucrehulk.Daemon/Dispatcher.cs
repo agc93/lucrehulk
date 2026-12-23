@@ -12,7 +12,8 @@ namespace Lucrehulk.Daemon;
 /// <summary>
 /// The daemon's request logic, independent of transport. Resolves configured devices (by name or serial, through
 /// <see cref="DeviceDirectory"/>) and mode names, validates requests, and reports every expected failure as a
-/// <see cref="LucrehulkApiException"/> with one of the <see cref="ErrorCodes"/>. Anything else is unexpected and propagates for the transport to turn into a generic internal error.
+/// <see cref="LucrehulkApiException"/> with one of the <see cref="ErrorCodes"/>. Anything else is unexpected and
+/// propagates for the transport to turn into a generic internal error.
 /// </summary>
 /// <remarks>
 /// Ad-hoc device commands run in the device's <see cref="DeviceQueue"/> lane, like the supervisor's own work.

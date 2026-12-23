@@ -45,7 +45,7 @@ public static class CliApp
         config.SetApplicationName("lucrehulk");
         config.ConfigureConsole(output.Out);
         config.PropagateExceptions();
-        config.AddCommand<DevicesCommand>("devices").WithDescription("List the configured devices.");
+        config.AddCommand<DevicesCommand>("devices").WithDescription("List the configured devices (without the daemon, also the other devices adb sees).");
         config.AddCommand<StatusCommand>("status").WithDescription("Show devices and modes.");
         config.AddCommand<WakeCommand>("wake").WithDescription("Wake a device.");
         config.AddCommand<SleepCommand>("sleep").WithDescription("Put a device to sleep.");
