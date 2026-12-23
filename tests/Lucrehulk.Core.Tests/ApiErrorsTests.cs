@@ -166,6 +166,17 @@ public sealed class ApiErrorsTests
         Assert.Equal("Device 'dash' is not online.", ex.Message);
     }
 
+    [Theory]
+    [InlineData(false, "Unknown device 'kitchen'.")]
+    [InlineData(true, "Unknown device 'kitchen' (not a configured name or a connected serial)")]
+    public void UnknownDeviceSaysWhatWasLookedFor(bool includesListedSerials, string message)
+    {
+        var ex = ApiErrors.UnknownDevice("kitchen", includesListedSerials);
+
+        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
+        Assert.Equal(message, ex.Message);
+    }
+
     [Fact]
     public void BadRequestCarriesTheMessage()
     {

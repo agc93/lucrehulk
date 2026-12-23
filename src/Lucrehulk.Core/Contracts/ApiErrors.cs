@@ -35,6 +35,15 @@ public static class ApiErrors
     public static LucrehulkApiException Unavailable(string device) =>
         new(ErrorCodes.DeviceUnavailable, $"Device '{device}' is not online.");
 
+    /// <summary><see cref="ErrorCodes.UnknownDevice"/>: <paramref name="argument"/> names no device.</summary>
+    /// <param name="includesListedSerials">
+    /// Whether a serial adb lists was also accepted (the CLI's local runs): the message then says what was looked for.
+    /// </param>
+    public static LucrehulkApiException UnknownDevice(string argument, bool includesListedSerials) =>
+        new(ErrorCodes.UnknownDevice, includesListedSerials
+            ? $"Unknown device '{argument}' (not a configured name or a connected serial)"
+            : $"Unknown device '{argument}'.");
+
     /// <summary><see cref="ErrorCodes.DeviceUnavailable"/>: the adb server cannot be reached, for <paramref name="reason"/>.</summary>
     public static LucrehulkApiException AdbServerUnreachable(string reason) =>
         new(ErrorCodes.DeviceUnavailable, $"The adb server cannot be reached: {reason}");

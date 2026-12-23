@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using Lucrehulk.Adb;
 using Lucrehulk.Core;
 using Lucrehulk.Core.Adb;
@@ -11,8 +10,8 @@ namespace Lucrehulk.Cli.Local;
 
 /// <summary>
 /// Runs <c>devices</c>, <c>status</c> and the ad-hoc device commands in this process, straight against the adb server,
-/// for when no daemon is running. Built from the pieces the daemon uses: <see cref="DeviceDirectory"/> for names and
-/// listing, <see cref="AdHocActions"/> to check and run a command, <see cref="ApiErrors"/> to report failures. Modes
+/// for when no daemon is running. Built from the pieces the daemon uses: <see cref="DeviceDirectory"/> to resolve and
+/// list devices (given the adb device list, so a serial adb lists works too), <see cref="AdHocActions"/> to check and run a command, <see cref="ApiErrors"/> to report failures. Modes
 /// need the daemon.
 /// </summary>
 /// <remarks>
@@ -23,9 +22,6 @@ namespace Lucrehulk.Cli.Local;
 public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer server, AdbServerConnector connector,
     DeviceOps ops, RunContext context, TimeProvider time) : ILucrehulkClient
 {
-    /// <summary>The name an adb device without a config entry is listed under.</summary>
-    public const string UnconfiguredName = "-";
-
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly DeviceDirectory _devices = new(options);
@@ -34,7 +30,7 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     /// Whether the config names <paramref name="argument"/>, as a device name or a configured serial. Reads only the
     /// config: no adb traffic.
     /// </summary>
-    public bool IsConfigured(string argument) => _devices.TryResolve(argument, out _, out _);
+    public bool IsConfigured(string argument) => _devices.IsConfigured(argument);
 
     public async Task<IReadOnlyList<DeviceInfo>> GetDevicesAsync(CancellationToken ct)
     {
@@ -66,7 +62,7 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
         await WithAdbAsync(async () =>
         {
             var list = await WaitReadyAsync(device, ct).ConfigureAwait(false);
-            var (_, serial) = Resolve(device, list);
+            var (_, serial) = _devices.Resolve(device, list);
             await AdHocActions.RunAsync(run, server, list, device, serial, ct).ConfigureAwait(false);
             return true;
         }, ct).ConfigureAwait(false);
@@ -103,39 +99,8 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     private async Task<AdbList> ListAsync(CancellationToken ct) =>
         new(await server.ListDevicesAsync(ct).ConfigureAwait(false));
 
-    /// <summary>
-    /// Resolves a device argument against one device list: a configured device name, else a configured serial
-    /// (<see cref="DeviceDirectory"/>), else a serial the list contains (name null). False for anything else, which is
-    /// then never sent to adb.
-    /// </summary>
-    private bool TryResolve(string argument, AdbList list, out string? name, [NotNullWhen(true)] out string? serial)
-    {
-        if (_devices.TryResolve(argument, out name, out serial)) return true;
-        (name, serial) = (null, list.Lists(argument) ? argument : null);
-        return serial is not null;
-    }
-
-    private (string? Name, string Serial) Resolve(string argument, AdbList list) =>
-        TryResolve(argument, list, out var name, out var serial)
-            ? (name, serial)
-            : throw new LucrehulkApiException(ErrorCodes.UnknownDevice,
-                $"Unknown device '{argument}' (not a configured name or a connected serial)");
-
     private Task<IReadOnlyList<DeviceInfo>> DevicesAsync(CancellationToken ct) =>
-        WithAdbAsync(async () => Devices(await ListAsync(ct).ConfigureAwait(false)), ct);
-
-    /// <summary>The configured devices, then the listed devices without a config entry (by serial).</summary>
-    private IReadOnlyList<DeviceInfo> Devices(AdbList list)
-    {
-        var configured = _devices.List(list, _ => null);
-        var configuredSerials = configured.Select(d => d.Serial).ToHashSet(StringComparer.Ordinal);
-        return
-        [
-            .. configured,
-            .. list.Devices.Where(d => !configuredSerials.Contains(d.Serial)).OrderBy(d => d.Serial, StringComparer.Ordinal)
-                .Select(d => new DeviceInfo(UnconfiguredName, d.Serial, d.Connection, null)),
-        ];
-    }
+        WithAdbAsync(async () => _devices.List(await ListAsync(ct).ConfigureAwait(false), includeUnconfigured: true), ct);
 
     /// <summary>
     /// Reads the device list, then again every <see cref="PollInterval"/> until the device resolves and is online or the
@@ -145,7 +110,7 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     {
         var deadline = time.GetUtcNow() + (context.Wait ?? TimeSpan.Zero);
         var list = await ListAsync(ct).ConfigureAwait(false);
-        while (!(TryResolve(device, list, out _, out var serial) && list.GetConnection(serial) == DeviceConnection.Online)
+        while (!(_devices.TryResolve(device, list, out _, out var serial) && list.GetConnection(serial) == DeviceConnection.Online)
             && time.GetUtcNow() < deadline)
         {
             await Task.Delay(PollInterval, time, ct).ConfigureAwait(false);
@@ -164,9 +129,7 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     /// <summary>One read of the adb device list, as the connection view the shared pieces take.</summary>
     private sealed class AdbList(IReadOnlyList<DeviceSnapshot> devices) : IDeviceConnections
     {
-        public IReadOnlyList<DeviceSnapshot> Devices => devices;
-
-        public bool Lists(string serial) => devices.Any(d => d.Serial == serial);
+        public IEnumerable<string> ListedSerials => devices.Select(d => d.Serial);
 
         public DeviceConnection GetConnection(string serial) =>
             devices.FirstOrDefault(d => d.Serial == serial)?.Connection ?? DeviceConnection.Offline;
