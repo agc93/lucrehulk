@@ -38,10 +38,15 @@ public sealed class LocalClientTests
     /// <summary>Records what reaches the adb server: device lists and the devices commands are sent to.</summary>
     private sealed class RecordingServer(FakeAdbServer inner) : IAdbServer
     {
+        public int Probes { get; private set; }
         public int Lists { get; private set; }
         public List<string> Devices { get; } = [];
 
-        public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
+        public Task<bool> IsReachableAsync(CancellationToken ct)
+        {
+            Probes++;
+            return inner.IsReachableAsync(ct);
+        }
 
         public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
         {
@@ -518,22 +523,40 @@ public sealed class LocalClientTests
     }
 
     [Theory]
-    [InlineData("tablet", "tablet", "SER1")]
-    [InlineData("SER1", "tablet", "SER1")]
-    [InlineData("SER9", null, "SER9")]
-    public async Task ResolveTakesANameThenAConfiguredSerialThenAListedSerial(string argument, string? name, string serial)
+    [InlineData("tablet", "SER1")]
+    [InlineData("SER1", "SER1")]
+    [InlineData("phone", "SER2")]
+    [InlineData("SER9", "SER9")]
+    public async Task AnArgumentResolvesToANameThenAConfiguredSerialThenAListedSerial(string argument, string serial)
     {
-        _adb.AddDevice("SER9", DeviceConnection.Offline);
+        var devices = new[] { _adb.AddDevice("SER1"), _adb.AddDevice("SER2"), _adb.AddDevice("SER9") };
 
-        Assert.Equal((name, serial), await Client().ResolveAsync(argument, Ct));
+        await Client().RunActionAsync(argument, Wake(), Ct);
+
+        Assert.Equal([serial], _server.Devices);
+        foreach (var d in devices)
+        {
+            if (d.Serial == serial) Assert.Equal([WakeArgv], d.ShellCalls);
+            else Assert.Empty(d.ShellCalls);
+        }
     }
 
-    [Fact]
-    public async Task ResolveRefusesAnythingElse()
+    [Theory]
+    [InlineData("tablet", true)]
+    [InlineData("SER1", true)]
+    [InlineData("SER9", false)]
+    [InlineData("x;y", false)]
+    public void IsConfiguredLooksOnlyAtTheConfig(string argument, bool configured)
     {
-        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().ResolveAsync("x;y", Ct));
+        _adb.AddDevice("SER9");
+        _adb.Reachable = false;
 
-        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
-        Assert.Empty(_server.Devices);
+        Assert.Equal(configured, Client(Configured(["adb", "start-server"])).IsConfigured(argument));
+
+        // No adb traffic at all: no probe, no start command, no list.
+        Assert.Equal(0, _server.Probes);
+        Assert.Empty(_runner.Runs);
+        Assert.Equal(0, _server.Lists);
+        Assert.Equal("", _err.ToString());
     }
 }

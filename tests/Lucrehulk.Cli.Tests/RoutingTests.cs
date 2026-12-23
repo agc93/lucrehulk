@@ -199,6 +199,29 @@ public sealed class RoutingTests : IDisposable
     }
 
     [Theory]
+    [InlineData("devices")]
+    [InlineData("status")]
+    public async Task ADaemonThatVanishesAfterReceivingAReadIsExit2AndNeverALocalRun(string command)
+    {
+        // HttpClient resends the read on a new connection, which fails: the first one still reached the daemon.
+        _adb.AddDevice("SER1");
+        StubServer? server = null;
+        server = new StubServer((_, _, _) =>
+        {
+            server!.Dispose();
+            return new StubServer.Reply(200, Drop: true);
+        });
+        using var daemon = new SocketLucrehulkClient(server.Path);
+
+        var r = await Run(daemon, command);
+
+        Assert.Equal(2, r.Exit);
+        Assert.Contains("may or may not have run", r.Err);
+        Assert.Single(server.Requests);
+        Assert.Equal(0, _localCreated);
+    }
+
+    [Theory]
     [InlineData("unavailable", 2)]
     [InlineData(ErrorCodes.DaemonUnavailable, 2)]
     [InlineData(ErrorCodes.DeviceInMode, 3)]
@@ -241,6 +264,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Empty(tv.ShellCalls);
         Assert.Equal("Woke SER9." + Environment.NewLine, r.Out);
         Assert.True(_context!.RanLocally);
+        Assert.True(_context.DaemonAnswered);
         // The daemon is running (it answered), so the note, which says it is not, is left out.
         Assert.Equal("", r.Err);
     }
@@ -250,8 +274,10 @@ public sealed class RoutingTests : IDisposable
     [InlineData("SER1")]
     public async Task AConfiguredDeviceTheDaemonDoesNotKnowIsTheDaemonsErrorAndNeverALocalRun(string device)
     {
-        // The daemon and this CLI read different configs: the daemon's ownership rules must not be bypassed.
+        // The daemon and this CLI read different configs: the daemon's ownership rules must not be bypassed. Decided
+        // from the config alone: an unreachable adb server does not replace the daemon's error.
         var tv = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
         var daemon = UnknownToTheDaemon(device);
 
         var r = await Run(daemon, "wake", device);
@@ -306,6 +332,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(4, r.Exit);
         Assert.Equal("Unknown device 'kitchen' (not a configured name or a connected serial)" + Environment.NewLine, r.Err);
         Assert.Equal(1, _localCreated);
+        Assert.False(_context!.DaemonAnswered);
     }
 
     [Theory]
@@ -394,32 +421,60 @@ public sealed class RoutingTests : IDisposable
     }
 }
 
-/// <summary>The factory reads the user's config from the XDG location; a broken one fails before any adb client exists.</summary>
+/// <summary>
+/// The production composition reads the user's config from the XDG location; a broken one fails before any adb client
+/// exists. These tests point the XDG variables at temporary places, so they run alone.
+/// </summary>
 [Collection(ConfigHomeCollection.Name)]
 public sealed class LocalClientFactoryTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("lh-factory").FullName;
-    private readonly string? _saved = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+    private readonly string? _savedConfigHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+    private readonly string? _savedRuntimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
 
     public void Dispose()
     {
-        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _saved);
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _savedConfigHome);
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _savedRuntimeDir);
         Directory.Delete(_root, recursive: true);
+    }
+
+    /// <summary>Points XDG_CONFIG_HOME at a temporary config holding <paramref name="toml"/>.</summary>
+    private void UseConfig(string toml)
+    {
+        var dir = Path.Combine(_root, "lucrehulk");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "config.toml"), toml);
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _root);
+        Assert.Equal(dir, new LucrehulkPaths().ConfigDir);
     }
 
     [Fact]
     public void ABrokenConfigIsAConfigExceptionWithTheKeyPathLines()
     {
-        var dir = Path.Combine(_root, "lucrehulk");
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "config.toml"), "[devices.a]\ntags = [\"x\"]\n");
-        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _root);
-        Assert.Equal(dir, new LucrehulkPaths().ConfigDir);
+        UseConfig("[devices.a]\ntags = [\"x\"]\n");
 
         var ex = Assert.Throws<ConfigException>(() => LocalClientFactory.Create(new RunContext(new CliOutput(
             Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), new StringWriter()))));
 
         Assert.Equal("Invalid configuration (1 error): devices:a:serial: serial is required", ex.Message);
+    }
+
+    [Fact]
+    public async Task TheProductionCompositionWithNoDaemonReportsABrokenConfigAndNeverReachesAdb()
+    {
+        // No client given: the CLI's own routing. The unset runtime dir means no daemon; the broken config fails the
+        // local client's creation, before any adb client is built.
+        UseConfig("[devices.a]\ntags = [\"x\"]\n[devices.b]\ntags = [\"y\"]\n");
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "");
+
+        var r = await Cli.RunAsync((ILucrehulkClient)null!, "devices");
+
+        Assert.Equal(1, r.Exit);
+        Assert.Equal(
+            "Invalid configuration (2 errors):\n  devices:a:serial: serial is required\n  devices:b:serial: serial is required"
+            + Environment.NewLine, r.Err);
+        Assert.Equal("", r.Out);
     }
 }
 

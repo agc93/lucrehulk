@@ -45,7 +45,9 @@ public sealed class RoutingClient(ILucrehulkClient daemon, Func<LocalLucrehulkCl
         catch (LucrehulkApiException e) when (e.Code == ErrorCodes.UnknownDevice)
         {
             context.DaemonAnswered = true;
-            if (await IsConfiguredAsync(device, ct).ConfigureAwait(false)) throw;
+            // Decided from the config alone, before any adb traffic: a device it names stays the daemon's error.
+            if (_local.Value.IsConfigured(device)) throw;
+            // Resolves it as a listed serial (waiting for adb to list it with --wait), or is unknown_device itself.
             await _local.Value.RunActionAsync(device, request, ct).ConfigureAwait(false);
         }
     }
@@ -72,23 +74,6 @@ public sealed class RoutingClient(ILucrehulkClient daemon, Func<LocalLucrehulkCl
         catch (Exception e) when (NothingSent(e))
         {
             return await call(_local.Value).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Whether the config names <paramref name="device"/> (by name or serial). A device that is neither configured nor
-    /// listed by adb is <see cref="ErrorCodes.UnknownDevice"/> at once, or, with <c>--wait</c>, not configured: the local
-    /// run then waits for adb to list it, as it does without a daemon.
-    /// </summary>
-    private async Task<bool> IsConfiguredAsync(string device, CancellationToken ct)
-    {
-        try
-        {
-            return (await _local.Value.ResolveAsync(device, ct).ConfigureAwait(false)).Name is not null;
-        }
-        catch (LucrehulkApiException e) when (e.Code == ErrorCodes.UnknownDevice && context.Wait is not null)
-        {
-            return false;
         }
     }
 }

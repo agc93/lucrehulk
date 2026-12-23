@@ -31,12 +31,10 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     private readonly DeviceDirectory _devices = new(options);
 
     /// <summary>
-    /// A configured device name, else a configured serial (<see cref="DeviceDirectory"/>), else a serial the adb server
-    /// lists now (Name null). An argument that is none of these is never sent to adb.
+    /// Whether the config names <paramref name="argument"/>, as a device name or a configured serial. Reads only the
+    /// config: no adb traffic.
     /// </summary>
-    /// <exception cref="LucrehulkApiException"><see cref="ErrorCodes.UnknownDevice"/>: none of these.</exception>
-    public Task<(string? Name, string Serial)> ResolveAsync(string argument, CancellationToken ct) =>
-        WithAdbAsync(async () => Resolve(argument, await ListAsync(ct).ConfigureAwait(false)), ct);
+    public bool IsConfigured(string argument) => _devices.TryResolve(argument, out _, out _);
 
     public async Task<IReadOnlyList<DeviceInfo>> GetDevicesAsync(CancellationToken ct)
     {
@@ -105,7 +103,11 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     private async Task<AdbList> ListAsync(CancellationToken ct) =>
         new(await server.ListDevicesAsync(ct).ConfigureAwait(false));
 
-    /// <summary>The resolution of <see cref="ResolveAsync"/> against one device list; false when it fails.</summary>
+    /// <summary>
+    /// Resolves a device argument against one device list: a configured device name, else a configured serial
+    /// (<see cref="DeviceDirectory"/>), else a serial the list contains (name null). False for anything else, which is
+    /// then never sent to adb.
+    /// </summary>
     private bool TryResolve(string argument, AdbList list, out string? name, [NotNullWhen(true)] out string? serial)
     {
         if (_devices.TryResolve(argument, out name, out serial)) return true;
