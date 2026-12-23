@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Lucrehulk.Core.Actions;
 using Lucrehulk.Core.Ops;
 
 namespace Lucrehulk.Core.Config;
@@ -113,25 +114,10 @@ public static partial class EntryRules
     /// <summary>The first problem of an <c>end</c> entry or named action, or null.</summary>
     public static Problem? CheckAction(ActionEntry a)
     {
-        var kind = a.Action?.Trim().ToLowerInvariant();
-        switch (kind)
-        {
-            case "wake":
-            case "sleep":
-                return null;
-            case "launch":
-                return a.Launch is null ? new("launch", LaunchActionNeedsLaunch) : LaunchProblem(a.Launch);
-            case "key":
-                return a.Key is null ? new("key", KeyActionNeedsKey) : KeyProblem(a.Key);
-            case null or "":
-                if (a.Key is not null) return KeyProblem(a.Key);
-                if (a.Launch is not null) return LaunchProblem(a.Launch);
-                return new("action", EmptyAction);
-            default:
-                return new("action", UnknownAction(a.Action));
-        }
-
-        static Problem? KeyProblem(string key) => IsKeycode(key) ? null : new("key", InvalidKeycode(key));
-        static Problem? LaunchProblem(LaunchOptions l) => LaunchError(ToSpec(l)) is { } m ? new("launch", m) : null;
+        var name = ActionCatalog.InferName(a);
+        if (name is null) return new("action", EmptyAction);
+        return ActionCatalog.TryGet(name) is { } action
+            ? action.Check(ActionCatalog.ToArgs(a))
+            : new("action", UnknownAction(a.Action));
     }
 }
