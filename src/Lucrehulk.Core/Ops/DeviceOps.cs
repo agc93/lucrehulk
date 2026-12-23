@@ -5,8 +5,17 @@ namespace Lucrehulk.Core.Ops;
 
 public sealed class DeviceOperationException(string message) : Exception(message);
 
-public sealed partial class DeviceOps
+public sealed partial class DeviceOps(TimeProvider? time = null)
 {
+    // All waits and polls, in one place. Time comes from the injected TimeProvider, never a bare Task.Delay.
+    public static readonly TimeSpan AwakePoll = TimeSpan.FromMilliseconds(250);
+    public static readonly TimeSpan AwakeWait = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan LeaveForegroundWait = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan KillWait = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan ProcessPoll = TimeSpan.FromMilliseconds(200);
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
     [GeneratedRegex(@"mWakefulness=(\w+)")]
     private static partial Regex WakefulnessPattern();
 
@@ -66,6 +75,76 @@ public sealed partial class DeviceOps
                 _ => Wakefulness.Unknown,
             }
             : Wakefulness.Unknown;
+    }
+
+    /// <summary>
+    /// Polls the wakefulness every <see cref="AwakePoll"/> for up to <see cref="AwakeWait"/>; true as soon as the device
+    /// reports <see cref="Wakefulness.Awake"/>, false if it never does within the wait.
+    /// </summary>
+    public async Task<bool> WaitUntilAwakeAsync(IAdbDevice d, CancellationToken ct)
+    {
+        var start = _time.GetTimestamp();
+        while (true)
+        {
+            if (await GetWakefulnessAsync(d, ct) == Wakefulness.Awake) return true;
+            if (_time.GetElapsedTime(start) >= AwakeWait) return false;
+            await Task.Delay(AwakePoll, _time, ct);
+        }
+    }
+
+    /// <summary>Ends every process of the package (<c>am force-stop</c>); silent success when it is not running.</summary>
+    public async Task ForceStopAsync(IAdbDevice d, string package, CancellationToken ct)
+    {
+        RequirePackage(package);
+        var result = await d.ShellAsync(["am", "force-stop", package], ct);
+        if (result.ExitCode != 0)
+            throw new DeviceOperationException($"am force-stop {package} failed (exit {result.ExitCode}): {Output(result)}");
+    }
+
+    /// <summary>
+    /// Asks the system to kill the package's background processes (<c>am kill</c>). It ends a backgrounded app but
+    /// leaves the foreground app running (verified on a real device); silent success when it is not running.
+    /// </summary>
+    public async Task KillAsync(IAdbDevice d, string package, CancellationToken ct)
+    {
+        RequirePackage(package);
+        var result = await d.ShellAsync(["am", "kill", package], ct);
+        if (result.ExitCode != 0)
+            throw new DeviceOperationException($"am kill {package} failed (exit {result.ExitCode}): {Output(result)}");
+    }
+
+    /// <summary>
+    /// <c>pidof &lt;package&gt;</c>: exit 0 with pids is running, exit 1 with no output is not running. Anything else
+    /// (command missing, error output) is unknown, which counts as still running.
+    /// </summary>
+    public async Task<bool> IsRunningAsync(IAdbDevice d, string package, CancellationToken ct)
+    {
+        RequirePackage(package);
+        var result = await d.ShellAsync(["pidof", package], ct);
+        if (result.ExitCode == 0 && result.StdOut.Trim().Length > 0) return true;
+        if (result.ExitCode == 1 && result.StdOut.Trim().Length == 0 && result.StdErr.Trim().Length == 0) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The package of the default HOME activity: the text before <c>/</c> on the last non-empty line of
+    /// <c>cmd package resolve-activity --brief</c> (short form <c>com.ss.squarehome2/.MainActivity</c>, after a
+    /// <c>priority=0 ...</c> line); null when there is no such line.
+    /// </summary>
+    public async Task<string?> GetHomePackageAsync(IAdbDevice d, CancellationToken ct)
+    {
+        var result = await d.ShellAsync(
+            ["cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.HOME", "-a", "android.intent.action.MAIN"], ct);
+        ThrowIfCheckFailed(result, "cmd package resolve-activity");
+        var last = result.StdOut.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
+        var slash = last?.IndexOf('/') ?? -1;
+        return slash > 0 ? last![..slash] : null;
+    }
+
+    private static void RequirePackage(string package)
+    {
+        if (!Config.EntryRules.IsPackageName(package))
+            throw new ArgumentException(Config.EntryRules.InvalidPackage(package), nameof(package));
     }
 
     /// <summary>

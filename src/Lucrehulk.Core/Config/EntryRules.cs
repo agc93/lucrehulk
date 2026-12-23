@@ -25,6 +25,9 @@ public static partial class EntryRules
     [GeneratedRegex(@"^[A-Za-z0-9_.]+\z")]
     private static partial Regex NamePattern();
 
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z")]
+    private static partial Regex PackagePattern();
+
     /// <summary>A problem with one field of an entry; <see cref="Field"/> is the configuration key it belongs to.</summary>
     public readonly record struct Problem(string Field, string Message);
 
@@ -38,6 +41,12 @@ public static partial class EntryRules
     public static bool IsKeycode(string keycode) => KeycodePattern().IsMatch(keycode);
 
     public static string InvalidKeycode(string keycode) => $"Invalid keycode '{keycode}'.";
+
+    /// <summary>An Android package name: at least one dot, letters/digits/underscore, starting with a letter, at most 255 characters.</summary>
+    public static bool IsPackageName(string? package) =>
+        package is { Length: > 0 and <= 255 } && PackagePattern().IsMatch(package);
+
+    public static string InvalidPackage(string? package) => $"Invalid package '{package}'.";
 
     public static bool IsSettingNamespace(string? ns) => ns is "system" or "secure" or "global";
 
