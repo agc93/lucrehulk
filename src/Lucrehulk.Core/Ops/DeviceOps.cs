@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Lucrehulk.Core.Adb;
 
@@ -36,7 +37,8 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
         {
             await WakeAsync(d, ct);
             if (!await WaitUntilAwakeAsync(d, ct))
-                throw new DeviceOperationException("The device did not wake within 5 seconds; not pressing home.");
+                throw new DeviceOperationException(string.Create(CultureInfo.InvariantCulture,
+                    $"The device did not wake within {AwakeWait.TotalSeconds:0.###} seconds; not pressing home."));
         }
         await KeyAsync(d, "KEYCODE_HOME", ct);
     }
@@ -96,16 +98,8 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
     /// Polls the wakefulness every <see cref="AwakePoll"/> for up to <see cref="AwakeWait"/>; true as soon as the device
     /// reports <see cref="Wakefulness.Awake"/>, false if it never does within the wait.
     /// </summary>
-    public async Task<bool> WaitUntilAwakeAsync(IAdbDevice d, CancellationToken ct)
-    {
-        var start = _time.GetTimestamp();
-        while (true)
-        {
-            if (await GetWakefulnessAsync(d, ct) == Wakefulness.Awake) return true;
-            if (_time.GetElapsedTime(start) >= AwakeWait) return false;
-            await Task.Delay(AwakePoll, _time, ct);
-        }
-    }
+    public Task<bool> WaitUntilAwakeAsync(IAdbDevice d, CancellationToken ct) =>
+        WaitAsync(AwakeWait, AwakePoll, async () => await GetWakefulnessAsync(d, ct) == Wakefulness.Awake, ct);
 
     /// <summary>Ends every process of the package (<c>am force-stop</c>); silent success when it is not running.</summary>
     public Task ForceStopAsync(IAdbDevice d, string package, CancellationToken ct) => AmPackageAsync(d, "force-stop", package, ct);
@@ -148,22 +142,22 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
         if (InFront(await GetFocusedComponentsAsync(d, ct)))
         {
             await KeyAsync(d, "KEYCODE_HOME", ct);
-            await WaitAsync(LeaveForegroundWait, async () => !InFront(await GetFocusedComponentsAsync(d, ct)), ct);
+            await WaitAsync(LeaveForegroundWait, ProcessPoll, async () => !InFront(await GetFocusedComponentsAsync(d, ct)), ct);
         }
         await KillAsync(d, target, ct);
-        if (!await WaitAsync(KillWait, async () => !await IsRunningAsync(d, target, ct), ct))
+        if (!await WaitAsync(KillWait, ProcessPoll, async () => !await IsRunningAsync(d, target, ct), ct))
             await ForceStopAsync(d, target, ct);
     }
 
-    // Polls the condition every ProcessPoll for up to max; true as soon as it holds.
-    private async Task<bool> WaitAsync(TimeSpan max, Func<Task<bool>> condition, CancellationToken ct)
+    // The one polling loop: checks the condition at once, then every poll, for up to max; true as soon as it holds.
+    private async Task<bool> WaitAsync(TimeSpan max, TimeSpan poll, Func<Task<bool>> condition, CancellationToken ct)
     {
         var start = _time.GetTimestamp();
         while (true)
         {
             if (await condition()) return true;
             if (_time.GetElapsedTime(start) >= max) return false;
-            await Task.Delay(ProcessPoll, _time, ct);
+            await Task.Delay(poll, _time, ct);
         }
     }
 

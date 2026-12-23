@@ -25,6 +25,6 @@ public static class LocalClientFactory
     {
         var time = TimeProvider.System;
         var adb = AdbServerAccess.Create(options.Adb, time, context.Progress, server);
-        return new LocalLucrehulkClient(options, adb.Server, adb.Connector, new DeviceOps(), context, time);
+        return new LocalLucrehulkClient(options, adb.Server, adb.Connector, new DeviceOps(time), context, time);
     }
 }
