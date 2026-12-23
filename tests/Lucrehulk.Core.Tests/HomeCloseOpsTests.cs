@@ -189,6 +189,28 @@ public sealed class HomeCloseOpsTests
         Assert.Null(await _ops.GetHomePackageAsync(_device, Ct));
     }
 
+    // With no default launcher set, HOME resolves to the system chooser (package "android").
+    private const string ChooserResolution =
+        "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n";
+
+    [Fact]
+    public async Task GetHomePackage_IsNull_WhenHomeResolvesToTheSystemChooser()
+    {
+        _device.OnShell(a => a[0] == "cmd", new ShellResult(0, ChooserResolution, ""));
+        Assert.Null(await _ops.GetHomePackageAsync(_device, Ct));
+    }
+
+    [Fact]
+    public async Task Close_WithNoPackage_RefusesALauncherInFront_WhenHomeResolvesToTheSystemChooser()
+    {
+        _device.OnShell(a => a[0] == "cmd", new ShellResult(0, ChooserResolution, ""));
+        StartForegroundApp("com.ss.squarehome2"); // a launcher picked "just once"
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Equal("cannot tell which app is the home app, so not closing com.ss.squarehome2; name the package", ex.Message);
+        Assert.Empty(Mutations());
+        Assert.Contains("com.ss.squarehome2", _device.RunningPackages);
+    }
+
     [Fact]
     public async Task Fake_ResolveActivityMatchesTheRealFormat()
     {
@@ -462,6 +484,18 @@ public sealed class HomeCloseOpsTests
         Assert.Equal("more than one app has focus: com.a.app, com.b.app; name one", ex.Message);
         Assert.Empty(Mutations());
         Assert.Equal(["com.a.app", "com.b.app"], _device.RunningPackages);
+    }
+
+    [Theory]
+    [InlineData("foo/.X", "foo")]
+    [InlineData("a;id.b/.C", "a;id.b")]
+    public async Task Close_WithNoPackage_RefusesWhenTheFocusedWindowIsNotAPackage(string focus, string package)
+    {
+        _device.FocusedComponent = focus;
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Equal($"nothing to close: the focused window '{package}' is not an app package", ex.Message);
+        Assert.Empty(Mutations());
+        Assert.DoesNotContain(_device.ShellCalls, c => c[0] is "am" or "pidof");
     }
 
     [Fact]

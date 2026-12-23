@@ -213,7 +213,9 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
     /// <summary>
     /// The package of the default HOME activity: the text before <c>/</c> on the last non-empty line of
     /// <c>cmd package resolve-activity --brief</c> (short form <c>com.ss.squarehome2/.MainActivity</c>, after a
-    /// <c>priority=0 ...</c> line); null when there is no such line.
+    /// <c>priority=0 ...</c> line); null when there is no such line, or when it names a system package: with no default
+    /// launcher set, HOME resolves to the system chooser (<c>android/com.android.internal.app.ResolverActivity</c>), so
+    /// which app is the home app is unknown.
     /// </summary>
     public async Task<string?> GetHomePackageAsync(IAdbDevice d, CancellationToken ct)
     {
@@ -222,7 +224,8 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
         ThrowIfCheckFailed(result, "cmd package resolve-activity");
         var last = result.StdOut.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
         var slash = last?.IndexOf('/') ?? -1;
-        return slash > 0 ? last![..slash] : null;
+        var home = slash > 0 ? last![..slash] : null;
+        return Config.EntryRules.IsNeverClosed(home) ? null : home;
     }
 
     private static void RequirePackage(string package)
