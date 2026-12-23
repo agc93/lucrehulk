@@ -23,9 +23,19 @@ public sealed class RunContext(CliOutput output)
     /// <summary>Writes a closing note to stderr unless quiet. Never throws: reporting must not change a command's result.</summary>
     public void Note(string line) => Inform(line);
 
+    /// <summary>
+    /// Writes <c>warning: </c> and the line to stderr, also when quiet: a problem, not progress. Never throws: reporting
+    /// must not change a command's result.
+    /// </summary>
+    public void Warn(string line) => Write("warning: " + line);
+
     private void Inform(string line)
     {
-        if (Quiet) return;
+        if (!Quiet) Write(line);
+    }
+
+    private void Write(string line)
+    {
         try
         {
             output.Err.WriteLine(line);

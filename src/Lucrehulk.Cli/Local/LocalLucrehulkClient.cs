@@ -85,15 +85,20 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
         new("Modes need the lucrehulk daemon, which is not running. " + ExitCodes.StartHint);
 
     /// <summary>
-    /// Makes sure the adb server is reachable (which may start it, once), then runs <paramref name="work"/>; failures are
-    /// mapped like the daemon's. An unreachable server fails at once, unless <paramref name="waitsForServer"/>: then
+    /// Makes sure the adb server is reachable (which may start it, once; a problem that did not stop it is a warning),
+    /// then runs <paramref name="work"/>; failures are mapped like the daemon's. An unreachable server fails at once, unless <paramref name="waitsForServer"/>: then
     /// <paramref name="work"/> runs anyway and waits for it.
     /// </summary>
     private async Task<T> WithAdbAsync<T>(Func<Task<T>> work, bool waitsForServer, CancellationToken ct)
     {
         try
         {
-            if (!await connector.TryEnsureReachableAsync(ct).ConfigureAwait(false) && !waitsForServer)
+            if (await connector.TryEnsureReachableAsync(ct).ConfigureAwait(false))
+            {
+                // Such as a start command that never exits: it cost its wait limit, and the user should fix it.
+                if (connector.LastWarning is { } warning) context.Warn(warning);
+            }
+            else if (!waitsForServer)
                 throw ApiErrors.AdbServerUnreachable(connector.LastFailure ?? "unknown reason");
             return await work().ConfigureAwait(false);
         }

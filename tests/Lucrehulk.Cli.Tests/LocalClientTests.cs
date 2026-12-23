@@ -511,6 +511,43 @@ public sealed class LocalClientTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStartCommandThatKeepsRunningIsAWarningThatQuietDoesNotHide(bool quiet)
+    {
+        var tablet = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _runner.OnRun = _ =>
+        {
+            _adb.Reachable = true;
+            return ProcessRunner.StillRunning;
+        };
+        _context.Quiet = quiet;
+        const string warning = "warning: start_command did not exit within 30s; it must start the server in the background "
+            + "(e.g. `adb start-server`), not run it";
+
+        var task = Client(Configured(["adb", "nodaemon", "server"])).RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task);
+
+        var progress = quiet
+            ? ""
+            : "* adb server not running; starting it: adb nodaemon server" + Environment.NewLine
+              + "* adb server started" + Environment.NewLine;
+        Assert.Equal(progress + warning + Environment.NewLine, _err.ToString());
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AServerThatIsAlreadyUpGivesNoWarning()
+    {
+        _adb.AddDevice("SER1");
+
+        await Client(Configured(["adb", "start-server"])).RunActionAsync("tablet", Wake(), Ct);
+
+        Assert.Equal("", _err.ToString());
+    }
+
+    [Theory]
     [InlineData("key", "KEYCODE_X; id", null)]
     [InlineData("launch", null, "-S")]
     [InlineData("reboot", null, null)]

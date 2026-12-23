@@ -161,7 +161,7 @@ lucrehulk <command> [options]
 Every command also accepts these options:
 
 - `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the adb server and the device to be online (including a serial adb does not list yet). It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
-- `--quiet`: hide the note printed after a run without the daemon and the progress lines for starting adb. Errors are always printed.
+- `--quiet`: hide the note printed after a run without the daemon and the progress lines for starting adb. Errors and warnings are always printed.
 
 | Command | Does |
 |---|---|
@@ -189,7 +189,7 @@ Every command also accepts these options:
 **What a local run does.**
 
 - It reads the configuration like the daemon does; an invalid configuration is exit 1 with the key paths. It is only read when the command actually runs locally, so a broken configuration does not matter while the daemon answers, except for an argument the daemon does not know (the configuration is then read to tell whether it names that argument).
-- If adb is not running and `adb.start_command` is configured, it runs that command and prints `* adb server not running; starting it: ...` and `* adb server started` on standard error. Without a configuration there is no start command, so adb must already be running.
+- If adb is not running and `adb.start_command` is configured, it runs that command and prints `* adb server not running; starting it: ...` and `* adb server started` on standard error. A start command that does not exit within 30 seconds (one that runs the server in the foreground) delays the command by that long and prints a `warning:` line, which `--quiet` does not hide. Without a configuration there is no start command, so adb must already be running.
 - A device that is not online gets no command (exit 1). With `--wait` it waits for the device to come online first.
 - After a successful run, if the configuration defines any device or mode and no daemon answered, standard error gets `lucrehulk: daemon not running; ran '<command>' directly`. With no configuration there is no note. `--quiet` hides the note and the adb start lines, never an error.
 

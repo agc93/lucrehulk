@@ -450,6 +450,24 @@ public class CommandTests
     }
 
     [Fact]
+    public void Warn_writes_a_warning_line_to_stderr_even_when_quiet()
+    {
+        var err = new StringWriter();
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), err));
+        ctx.Warn("first");
+        ctx.Quiet = true;
+        ctx.Warn("second");
+        Assert.Equal("warning: first" + Environment.NewLine + "warning: second" + Environment.NewLine, err.ToString());
+    }
+
+    [Fact]
+    public void Warn_never_throws()
+    {
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), new ThrowingWriter()));
+        ctx.Warn("x");
+    }
+
+    [Fact]
     public async Task A_broken_stderr_does_not_fail_a_local_run_that_notes_it()
     {
         var console = Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings
