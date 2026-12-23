@@ -39,7 +39,7 @@ public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutpu
                 try
                 {
                     await RunAsync(settings, cts.Token);
-                    if (run is { RanLocally: true, ConfigDefined: true, DaemonAnswered: false })
+                    if (run is { RanWithoutDaemon: true, ConfigDefined: true })
                         run.Note($"lucrehulk: daemon not running; ran '{Describe(context, settings)}' directly");
                     return ExitCodes.Ok;
                 }

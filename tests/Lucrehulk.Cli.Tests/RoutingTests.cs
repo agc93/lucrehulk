@@ -87,7 +87,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(0, r.Exit);
         Assert.Single(daemon.Calls);
         Assert.Equal(0, _localCreated);
-        Assert.False(_context!.RanLocally);
+        Assert.False(_context!.RanWithoutDaemon);
         Assert.Equal("", r.Err);
     }
 
@@ -118,7 +118,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(1, _localCreated);
         Assert.Contains("tv", r.Out);
         Assert.Contains("SER9", r.Out);
-        Assert.True(_context!.RanLocally);
+        Assert.True(_context!.RanWithoutDaemon);
         Assert.Equal(Note("devices"), r.Err);
     }
 
@@ -150,7 +150,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(0, r.Exit);
         Assert.Equal([WakeArgv], tv.ShellCalls);
         Assert.Equal("Woke tv." + Environment.NewLine, r.Out);
-        Assert.True(_context!.RanLocally);
+        Assert.True(_context!.RanWithoutDaemon);
         Assert.Equal(Note("wake tv"), r.Err);
     }
 
@@ -263,9 +263,8 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal([WakeArgv], other.ShellCalls);
         Assert.Empty(tv.ShellCalls);
         Assert.Equal("Woke SER9." + Environment.NewLine, r.Out);
-        Assert.True(_context!.RanLocally);
-        Assert.True(_context.DaemonAnswered);
-        // The daemon is running (it answered), so the note, which says it is not, is left out.
+        // The daemon is running (it answered): not a run without the daemon, so the note, which says it is not, is left out.
+        Assert.False(_context!.RanWithoutDaemon);
         Assert.Equal("", r.Err);
     }
 
@@ -285,7 +284,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(4, r.Exit);
         Assert.Equal($"Unknown device '{device}'." + Environment.NewLine, r.Err);
         Assert.Empty(tv.ShellCalls);
-        Assert.False(_context!.RanLocally);
+        Assert.False(_context!.RanWithoutDaemon);
     }
 
     [Theory]
@@ -301,7 +300,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(4, r.Exit);
         Assert.Equal($"Unknown device '{device}' (not a configured name or a connected serial)" + Environment.NewLine, r.Err);
         Assert.Empty(tv.ShellCalls);
-        Assert.False(_context!.RanLocally);
+        Assert.False(_context!.RanWithoutDaemon);
     }
 
     [Fact]
@@ -332,7 +331,7 @@ public sealed class RoutingTests : IDisposable
         Assert.Equal(4, r.Exit);
         Assert.Equal("Unknown device 'kitchen' (not a configured name or a connected serial)" + Environment.NewLine, r.Err);
         Assert.Equal(1, _localCreated);
-        Assert.False(_context!.DaemonAnswered);
+        Assert.False(_context!.RanWithoutDaemon);
     }
 
     [Theory]

@@ -7,17 +7,15 @@ public sealed class RunContext(CliOutput output)
 
     public TimeSpan? Wait { get; set; }
 
-    /// <summary>The command ran in this process rather than through the daemon.</summary>
-    public bool RanLocally { get; set; }
-
-    /// <summary>The config defines any device or mode.</summary>
-    public bool ConfigDefined { get; set; }
-
     /// <summary>
-    /// A daemon answered during this run (so it is running), even if the command then ran in this process: the note,
-    /// which says the daemon is not running, is left out.
+    /// The command ran in this process because no daemon could be reached, and succeeded. Set by the
+    /// <see cref="RoutingClient"/>, the only one that knows why a run was local: an unconfigured serial run here after
+    /// a daemon answered that it does not know it does not count (a daemon is running).
     /// </summary>
-    public bool DaemonAnswered { get; set; }
+    public bool RanWithoutDaemon { get; set; }
+
+    /// <summary>The config defines any device or mode. Set by a successful local run, which read the config.</summary>
+    public bool ConfigDefined { get; set; }
 
     /// <summary>Writes a progress line to stderr unless quiet. Never throws: reporting must not change a command's result.</summary>
     public void Progress(string line) => Inform("* " + line);

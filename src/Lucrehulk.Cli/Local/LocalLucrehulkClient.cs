@@ -119,12 +119,8 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
         return list;
     }
 
-    /// <summary>Records a successful local run, for the closing note.</summary>
-    private void MarkRan()
-    {
-        context.RanLocally = true;
-        context.ConfigDefined = options.Devices.Count + options.Modes.Count > 0;
-    }
+    /// <summary>Records what the config defines, after a successful run, for the closing note.</summary>
+    private void MarkRan() => context.ConfigDefined = options.Devices.Count + options.Modes.Count > 0;
 
     /// <summary>One read of the adb device list, as the connection view the shared pieces take.</summary>
     private sealed class AdbList(IReadOnlyList<DeviceSnapshot> devices) : IDeviceConnections

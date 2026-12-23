@@ -177,7 +177,7 @@ public sealed class LocalClientTests
         Assert.Equal($"Unknown device '{argument}' (not a configured name or a connected serial)", ex.Message);
         Assert.Empty(AllShellCalls(tablet, other));
         Assert.Empty(_server.Devices);
-        Assert.False(_context.RanLocally);
+        Assert.False(_context.ConfigDefined);
     }
 
     [Theory]
@@ -354,7 +354,7 @@ public sealed class LocalClientTests
 
         Assert.Equal(ErrorCodes.DeviceUnavailable, devices.Code);
         Assert.Equal(ErrorCodes.DeviceUnavailable, status.Code);
-        Assert.False(_context.RanLocally);
+        Assert.False(_context.ConfigDefined);
     }
 
     [Fact]
@@ -478,7 +478,7 @@ public sealed class LocalClientTests
 
         Assert.All(errors, e => Assert.Equal(message, e.Message));
         Assert.Equal(0, _server.Lists);
-        Assert.False(_context.RanLocally);
+        Assert.False(_context.ConfigDefined);
     }
 
     public static TheoryData<string> Calls => ["devices", "status", "action"];
@@ -492,14 +492,15 @@ public sealed class LocalClientTests
 
     [Theory]
     [MemberData(nameof(Calls))]
-    public async Task ASuccessfulCallIsMarkedAsLocalAndNotesWhetherAConfigIsDefined(string call)
+    public async Task ASuccessfulCallNotesWhetherAConfigIsDefined(string call)
     {
         _adb.AddDevice("SER1");
 
         await Call(Client(), call);
 
-        Assert.True(_context.RanLocally);
         Assert.True(_context.ConfigDefined);
+        // Only the router knows whether a local run was one without the daemon.
+        Assert.False(_context.RanWithoutDaemon);
     }
 
     [Theory]
@@ -507,10 +508,10 @@ public sealed class LocalClientTests
     public async Task WithEmptyOptionsNoConfigIsDefined(string call)
     {
         _adb.AddDevice("SER1");
+        _context.ConfigDefined = true; // overwritten by the successful run
 
         await Call(Client(new LucrehulkOptions()), call);
 
-        Assert.True(_context.RanLocally);
         Assert.False(_context.ConfigDefined);
     }
 

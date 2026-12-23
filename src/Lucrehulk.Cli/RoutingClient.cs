@@ -12,7 +12,8 @@ namespace Lucrehulk.Cli;
 /// <para>
 /// A local run happens when connecting failed (<see cref="DaemonConnectException"/>) or the socket path cannot be
 /// resolved (<see cref="XdgRuntimeDirUnsetException"/>). A daemon that accepted the connection and then failed or timed
-/// out is an error, never a local run: the command may already have run, and the daemon may own the device.
+/// out is an error, never a local run: the command may already have run, and the daemon may own the device. Such a
+/// local run, when it succeeds, sets <see cref="RunContext.RanWithoutDaemon"/>.
 /// </para>
 /// <para>
 /// An action the daemon answers with <see cref="ErrorCodes.UnknownDevice"/> runs locally only when the argument is a
@@ -41,11 +42,12 @@ public sealed class RoutingClient(ILucrehulkClient daemon, Func<LocalLucrehulkCl
         catch (Exception e) when (NothingSent(e))
         {
             await _local.Value.RunActionAsync(device, request, ct).ConfigureAwait(false);
+            context.RanWithoutDaemon = true;
         }
         catch (LucrehulkApiException e) when (e.Code == ErrorCodes.UnknownDevice)
         {
-            context.DaemonAnswered = true;
-            // Decided from the config alone, before any adb traffic: a device it names stays the daemon's error.
+            // A daemon answered, so a local run here is not one without the daemon (no note). Decided from the config
+            // alone, before any adb traffic: a device it names stays the daemon's error.
             if (_local.Value.IsConfigured(device)) throw;
             // Resolves it as a listed serial (waiting for adb to list it with --wait), or is unknown_device itself.
             await _local.Value.RunActionAsync(device, request, ct).ConfigureAwait(false);
@@ -73,7 +75,9 @@ public sealed class RoutingClient(ILucrehulkClient daemon, Func<LocalLucrehulkCl
         }
         catch (Exception e) when (NothingSent(e))
         {
-            return await call(_local.Value).ConfigureAwait(false);
+            var result = await call(_local.Value).ConfigureAwait(false);
+            context.RanWithoutDaemon = true;
+            return result;
         }
     }
 }

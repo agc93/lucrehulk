@@ -346,7 +346,7 @@ public class CommandTests
     private static Task<RunResult> RunLocally(bool configDefined, FakeClient c, params string[] args) =>
         Cli.RunAsync(ctx =>
         {
-            c.OnCall = () => { ctx.RanLocally = true; ctx.ConfigDefined = configDefined; };
+            c.OnCall = () => { ctx.RanWithoutDaemon = true; ctx.ConfigDefined = configDefined; };
             return c;
         }, args);
 
@@ -458,7 +458,7 @@ public class CommandTests
         });
         var output = new CliOutput(console, new ThrowingWriter());
         var ctx = new RunContext(output);
-        var c = new FakeClient { OnCall = () => { ctx.RanLocally = true; ctx.ConfigDefined = true; } };
+        var c = new FakeClient { OnCall = () => { ctx.RanWithoutDaemon = true; ctx.ConfigDefined = true; } };
         var exit = await CliApp.RunAsync(["wake", "tv"], output, c, ctx, TestContext.Current.CancellationToken);
         Assert.Equal(0, exit);
         Assert.Equal(["action tv"], c.Calls);
