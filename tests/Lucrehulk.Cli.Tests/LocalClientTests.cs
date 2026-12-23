@@ -1,0 +1,472 @@
+using Lucrehulk.Adb;
+using Lucrehulk.Cli.Local;
+using Lucrehulk.Core;
+using Lucrehulk.Core.Adb;
+using Lucrehulk.Core.Config;
+using Lucrehulk.Core.Contracts;
+using Lucrehulk.Core.Ops;
+using Lucrehulk.Testing;
+using Microsoft.Extensions.Time.Testing;
+using Spectre.Console;
+
+namespace Lucrehulk.Cli.Tests;
+
+public sealed class LocalClientTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private readonly FakeAdbServer _adb = new();
+    private readonly RecordingServer _server;
+    private readonly FakeTimeProvider _time = new();
+    private readonly FakeRunner _runner = new();
+    private readonly StringWriter _err = new();
+    private readonly RunContext _context;
+
+    public LocalClientTests()
+    {
+        _server = new RecordingServer(_adb);
+        var console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Ansi = AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.NoColors,
+            Out = new AnsiConsoleOutput(new StringWriter()),
+            Interactive = InteractionSupport.No,
+        });
+        _context = new RunContext(new CliOutput(console, _err));
+    }
+
+    /// <summary>Records what reaches the adb server: device lists and the devices commands are sent to.</summary>
+    private sealed class RecordingServer(FakeAdbServer inner) : IAdbServer
+    {
+        public int Lists { get; private set; }
+        public List<string> Devices { get; } = [];
+
+        public Task<bool> IsReachableAsync(CancellationToken ct) => inner.IsReachableAsync(ct);
+
+        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
+        {
+            Lists++;
+            return inner.ListDevicesAsync(ct);
+        }
+
+        public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) =>
+            inner.TrackDevicesAsync(ct);
+
+        public IAdbDevice GetDevice(string serial)
+        {
+            Devices.Add(serial);
+            return inner.GetDevice(serial);
+        }
+    }
+
+    private sealed class FakeRunner : IProcessRunner
+    {
+        public Func<IReadOnlyList<string>, int> OnRun { get; set; } = _ => 0;
+        public List<IReadOnlyList<string>> Runs { get; } = [];
+
+        public Task<int> RunAsync(IReadOnlyList<string> argv, CancellationToken ct)
+        {
+            Runs.Add(argv);
+            return Task.FromResult(OnRun(argv));
+        }
+    }
+
+    private static LucrehulkOptions Configured(string[]? startCommand = null) => new()
+    {
+        Adb = new AdbOptions { StartCommand = startCommand },
+        Devices = new()
+        {
+            ["tablet"] = new DeviceOptions { Serial = "SER1" },
+            ["phone"] = new DeviceOptions { Serial = "SER2" },
+        },
+        Modes = new()
+        {
+            ["night"] = new ModeOptions { Devices = ["tablet"] },
+            ["day"] = new ModeOptions { Devices = ["phone"] },
+        },
+    };
+
+    private LocalLucrehulkClient Client(LucrehulkOptions? options = null)
+    {
+        options ??= Configured();
+        var connector = new AdbServerConnector(_server, options.Adb, _runner, _time, _context.Progress);
+        return new LocalLucrehulkClient(options, _server, connector, new DeviceOps(), _context, _time);
+    }
+
+    private static AdHocActionRequest Wake(bool force = false) => new("wake", null, null, force);
+
+    private static string[] Argv(params string[] a) => a;
+
+    private static readonly string[] WakeArgv = ["input", "keyevent", "KEYCODE_WAKEUP"];
+
+    /// <summary>Advances the fake clock in poll steps until <paramref name="task"/> ends.</summary>
+    private async Task Drive(Task task, Action? onTick = null)
+    {
+        for (var i = 0; i < 400 && !task.IsCompleted; i++)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(250));
+            onTick?.Invoke();
+            await Task.WhenAny(task, Task.Delay(10, Ct));
+        }
+        await task;
+    }
+
+    private IEnumerable<IReadOnlyList<string>> AllShellCalls(params FakeDevice[] devices) =>
+        devices.SelectMany(d => d.ShellCalls);
+
+    [Fact]
+    public async Task ANameWakesTheDeviceWithItsSerial()
+    {
+        var tablet = _adb.AddDevice("SER1");
+        var phone = _adb.AddDevice("SER2");
+
+        await Client().RunActionAsync("tablet", Wake(), Ct);
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+        Assert.Empty(phone.ShellCalls);
+        Assert.Equal(["SER1"], _server.Devices);
+    }
+
+    [Fact]
+    public async Task AConfiguredSerialResolvesAndRuns()
+    {
+        var tablet = _adb.AddDevice("SER1");
+
+        await Client().RunActionAsync("SER1", Wake(), Ct);
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AConnectedUnconfiguredSerialResolvesAndRuns()
+    {
+        var other = _adb.AddDevice("SER9");
+
+        await Client().RunActionAsync("SER9", new AdHocActionRequest("key", "KEYCODE_HOME", null, false), Ct);
+
+        Assert.Equal([Argv("input", "keyevent", "KEYCODE_HOME")], other.ShellCalls);
+    }
+
+    [Fact]
+    public async Task ForceIsAcceptedAndIgnored()
+    {
+        var tablet = _adb.AddDevice("SER1");
+
+        await Client().RunActionAsync("tablet", Wake(force: true), Ct);
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("x;y")]
+    [InlineData("SER404")]
+    [InlineData("kitchen")]
+    public async Task AnArgumentThatIsNeitherConfiguredNorListedIsUnknownAndNeverSentToAdb(string argument)
+    {
+        var tablet = _adb.AddDevice("SER1");
+        var other = _adb.AddDevice("SER9");
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync(argument, Wake(), Ct));
+
+        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
+        Assert.Equal($"Unknown device '{argument}' (not a configured name or a connected serial)", ex.Message);
+        Assert.Empty(AllShellCalls(tablet, other));
+        Assert.Empty(_server.Devices);
+        Assert.False(_context.RanLocally);
+    }
+
+    [Theory]
+    [InlineData("tablet", DeviceConnection.Offline)]
+    [InlineData("tablet", DeviceConnection.Unauthorized)]
+    [InlineData("SER1", DeviceConnection.Unauthorized)]
+    public async Task ADeviceThatIsNotOnlineIsUnavailableAndGetsNoCommand(string argument, DeviceConnection connection)
+    {
+        var tablet = _adb.AddDevice("SER1", connection);
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync(argument, Wake(), Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Equal($"Device '{argument}' is not online.", ex.Message);
+        Assert.Empty(tablet.ShellCalls);
+        Assert.Empty(_server.Devices);
+    }
+
+    [Fact]
+    public async Task AConnectedUnconfiguredDeviceThatIsNotOnlineIsUnavailable()
+    {
+        var other = _adb.AddDevice("SER9", DeviceConnection.Unauthorized);
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync("SER9", Wake(), Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Empty(other.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AConfiguredDeviceAdbDoesNotListIsUnavailable()
+    {
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync("tablet", Wake(), Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Empty(_server.Devices);
+    }
+
+    [Fact]
+    public async Task WithoutWaitTheDeviceIsLookedAtOnce()
+    {
+        _adb.AddDevice("SER1", DeviceConnection.Offline);
+
+        // Ends without the fake clock moving: no wait means no polling.
+        var task = Client().RunActionAsync("tablet", Wake(), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, (await Assert.ThrowsAsync<LucrehulkApiException>(() => task)).Code);
+        Assert.Equal(1, _server.Lists);
+    }
+
+    [Fact]
+    public async Task WithWaitTheCommandRunsOnceTheDeviceComesOnline()
+    {
+        var tablet = _adb.AddDevice("SER1", DeviceConnection.Offline);
+        _context.Wait = TimeSpan.FromSeconds(10);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task, () =>
+        {
+            if (_time.GetUtcNow() - start >= TimeSpan.FromSeconds(1))
+                _adb.SetConnection("SER1", DeviceConnection.Online);
+        });
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+        Assert.True(_time.GetUtcNow() - start < TimeSpan.FromSeconds(10));
+        Assert.True(_server.Lists > 1);
+    }
+
+    [Fact]
+    public async Task WithWaitADeviceThatNeverComesOnlineIsUnavailableAfterTheWait()
+    {
+        var tablet = _adb.AddDevice("SER1", DeviceConnection.Unauthorized);
+        _context.Wait = TimeSpan.FromSeconds(2);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("tablet", Wake(), Ct);
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Drive(task));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.True(_time.GetUtcNow() - start >= TimeSpan.FromSeconds(2));
+        Assert.Empty(tablet.ShellCalls);
+    }
+
+    [Fact]
+    public async Task AnUnreachableAdbServerWithoutAStartCommandIsAnErrorNamingTheReason()
+    {
+        _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync("tablet", Wake(), Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Equal("The adb server cannot be reached: nothing answers at 127.0.0.1:5037 and no adb.start_command is configured",
+            ex.Message);
+        Assert.Empty(_runner.Runs);
+        Assert.Equal(0, _server.Lists);
+    }
+
+    [Fact]
+    public async Task AnUnreachableAdbServerAlsoFailsTheListings()
+    {
+        _adb.Reachable = false;
+
+        var devices = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().GetDevicesAsync(Ct));
+        var status = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().GetStatusAsync(Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, devices.Code);
+        Assert.Equal(ErrorCodes.DeviceUnavailable, status.Code);
+        Assert.False(_context.RanLocally);
+    }
+
+    [Fact]
+    public async Task AStartCommandStartsTheServerWithProgressAndTheRunProceeds()
+    {
+        var tablet = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _runner.OnRun = _ =>
+        {
+            _adb.Reachable = true;
+            return 0;
+        };
+
+        var task = Client(Configured(["adb", "start-server"])).RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task);
+
+        Assert.Equal(
+            "* adb server not running; starting it: adb start-server" + Environment.NewLine + "* adb server started" + Environment.NewLine,
+            _err.ToString());
+        Assert.Single(_runner.Runs);
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+    }
+
+    [Theory]
+    [InlineData("key", "KEYCODE_X; id", null)]
+    [InlineData("launch", null, "-S")]
+    [InlineData("reboot", null, null)]
+    public async Task AnInvalidRequestIsABadRequestAndNothingIsSent(string action, string? key, string? component)
+    {
+        var tablet = _adb.AddDevice("SER1");
+        var launch = component is null ? null : new LaunchRequest(component, null, null, null, false);
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            Client().RunActionAsync("tablet", new AdHocActionRequest(action, key, launch, false), Ct));
+
+        Assert.Equal(ErrorCodes.BadRequest, ex.Code);
+        Assert.Empty(tablet.ShellCalls);
+        Assert.Empty(_server.Devices);
+        Assert.Equal(0, _server.Lists);
+    }
+
+    [Fact]
+    public async Task AnInvalidRequestIsRejectedBeforeAdbIsStarted()
+    {
+        _adb.Reachable = false;
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            Client(Configured(["adb", "start-server"]))
+                .RunActionAsync("tablet", new AdHocActionRequest("key", "-x", null, false), Ct));
+
+        Assert.Equal(ErrorCodes.BadRequest, ex.Code);
+        Assert.Empty(_runner.Runs);
+        Assert.Equal("", _err.ToString());
+    }
+
+    [Fact]
+    public async Task DevicesListsTheConfiguredDevicesThenTheConnectedUnconfiguredOnes()
+    {
+        _adb.AddDevice("SER9", DeviceConnection.Unauthorized);
+        _adb.AddDevice("SER1");
+        _adb.AddDevice("SER8");
+
+        var devices = await Client().GetDevicesAsync(Ct);
+
+        Assert.Equal(
+        [
+            new DeviceInfo("phone", "SER2", DeviceConnection.Offline, null),
+            new DeviceInfo("tablet", "SER1", DeviceConnection.Online, null),
+            new DeviceInfo("-", "SER8", DeviceConnection.Online, null),
+            new DeviceInfo("-", "SER9", DeviceConnection.Unauthorized, null),
+        ], devices);
+    }
+
+    [Fact]
+    public async Task StatusListsTheDevicesAndEveryConfiguredModeAsInactive()
+    {
+        _adb.AddDevice("SER1");
+        _adb.AddDevice("SER9");
+
+        var status = await Client().GetStatusAsync(Ct);
+
+        Assert.Equal(
+        [
+            new DeviceInfo("phone", "SER2", DeviceConnection.Offline, null),
+            new DeviceInfo("tablet", "SER1", DeviceConnection.Online, null),
+            new DeviceInfo("-", "SER9", DeviceConnection.Online, null),
+        ], status.Devices);
+        Assert.Equal(["day", "night"], status.Modes.Select(m => m.Mode));
+        Assert.All(status.Modes, m =>
+        {
+            Assert.False(m.Active);
+            Assert.Null(m.LeaseExpiresAt);
+            Assert.Empty(m.Devices);
+        });
+    }
+
+    [Fact]
+    public async Task WithoutAConfigOnlyConnectedDevicesAreListed()
+    {
+        _adb.AddDevice("SER9");
+
+        var status = await Client(new LucrehulkOptions()).GetStatusAsync(Ct);
+
+        Assert.Equal([new DeviceInfo("-", "SER9", DeviceConnection.Online, null)], status.Devices);
+        Assert.Empty(status.Modes);
+    }
+
+    [Fact]
+    public async Task TheModeCommandsAndRecheckNeedTheDaemon()
+    {
+        var client = Client();
+        const string message = "Modes need the lucrehulk daemon, which is not running. " + ExitCodes.StartHint;
+
+        var errors = new[]
+        {
+            await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.StartModeAsync("night", new StartModeRequest("1h"), Ct)),
+            await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.StopModeAsync("night", Ct)),
+            await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.RunModeActionAsync("night", "dim", Ct)),
+            await Assert.ThrowsAsync<DaemonUnavailableException>(() => client.RecheckAsync("tablet", Ct)),
+        };
+
+        Assert.All(errors, e => Assert.Equal(message, e.Message));
+        Assert.Equal(0, _server.Lists);
+        Assert.False(_context.RanLocally);
+    }
+
+    public static TheoryData<string> Calls => ["devices", "status", "action"];
+
+    private static Task Call(LocalLucrehulkClient client, string call) => call switch
+    {
+        "devices" => client.GetDevicesAsync(Ct),
+        "status" => client.GetStatusAsync(Ct),
+        _ => client.RunActionAsync("SER1", Wake(), Ct),
+    };
+
+    [Theory]
+    [MemberData(nameof(Calls))]
+    public async Task ASuccessfulCallIsMarkedAsLocalAndNotesWhetherAConfigIsDefined(string call)
+    {
+        _adb.AddDevice("SER1");
+
+        await Call(Client(), call);
+
+        Assert.True(_context.RanLocally);
+        Assert.True(_context.ConfigDefined);
+    }
+
+    [Theory]
+    [MemberData(nameof(Calls))]
+    public async Task WithEmptyOptionsNoConfigIsDefined(string call)
+    {
+        _adb.AddDevice("SER1");
+
+        await Call(Client(new LucrehulkOptions()), call);
+
+        Assert.True(_context.RanLocally);
+        Assert.False(_context.ConfigDefined);
+    }
+
+    [Fact]
+    public async Task AModeAloneDefinesAConfig()
+    {
+        await Client(new LucrehulkOptions { Modes = new() { ["night"] = new ModeOptions() } }).GetDevicesAsync(Ct);
+
+        Assert.True(_context.ConfigDefined);
+    }
+
+    [Theory]
+    [InlineData("tablet", "tablet", "SER1")]
+    [InlineData("SER1", "tablet", "SER1")]
+    [InlineData("SER9", null, "SER9")]
+    public async Task ResolveTakesANameThenAConfiguredSerialThenAListedSerial(string argument, string? name, string serial)
+    {
+        _adb.AddDevice("SER9", DeviceConnection.Offline);
+
+        Assert.Equal((name, serial), await Client().ResolveAsync(argument, Ct));
+    }
+
+    [Fact]
+    public async Task ResolveRefusesAnythingElse()
+    {
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().ResolveAsync("x;y", Ct));
+
+        Assert.Equal(ErrorCodes.UnknownDevice, ex.Code);
+        Assert.Empty(_server.Devices);
+    }
+}
