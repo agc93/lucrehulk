@@ -17,7 +17,11 @@ public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutpu
 
     protected CliOutput Output => output;
 
-    /// <summary>Whether --wait's connect-retry loop applies: only when the client is the daemon's socket.</summary>
+    /// <summary>
+    /// Whether --wait retries a failed connection to the daemon until the wait is over. True for the commands that
+    /// need the daemon; the ones that run locally without it override this with false (their --wait is a wait for the
+    /// device instead).
+    /// </summary>
     protected virtual bool WaitsForDaemon => true;
 
     protected abstract Task RunAsync(TSettings settings, CancellationToken ct);
@@ -35,8 +39,8 @@ public abstract class ClientCommand<TSettings>(ILucrehulkClient client, CliOutpu
                 try
                 {
                     await RunAsync(settings, cts.Token);
-                    if (run is { RanLocally: true, ConfigDefined: true, Quiet: false })
-                        output.Err.WriteLine($"lucrehulk: daemon not running; ran '{Describe(context, settings)}' directly");
+                    if (run is { RanLocally: true, ConfigDefined: true, DaemonAnswered: false })
+                        run.Note($"lucrehulk: daemon not running; ran '{Describe(context, settings)}' directly");
                     return ExitCodes.Ok;
                 }
                 catch (DaemonConnectException) when (deadline is { } d && DateTime.UtcNow + PollInterval < d)

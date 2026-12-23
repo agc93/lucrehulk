@@ -13,13 +13,24 @@ public sealed class RunContext(CliOutput output)
     /// <summary>The config defines any device or mode.</summary>
     public bool ConfigDefined { get; set; }
 
+    /// <summary>
+    /// A daemon answered during this run (so it is running), even if the command then ran in this process: the note,
+    /// which says the daemon is not running, is left out.
+    /// </summary>
+    public bool DaemonAnswered { get; set; }
+
     /// <summary>Writes a progress line to stderr unless quiet. Never throws: reporting must not change a command's result.</summary>
-    public void Progress(string line)
+    public void Progress(string line) => Inform("* " + line);
+
+    /// <summary>Writes a closing note to stderr unless quiet. Never throws: reporting must not change a command's result.</summary>
+    public void Note(string line) => Inform(line);
+
+    private void Inform(string line)
     {
         if (Quiet) return;
         try
         {
-            output.Err.WriteLine("* " + line);
+            output.Err.WriteLine(line);
         }
         catch (Exception)
         {

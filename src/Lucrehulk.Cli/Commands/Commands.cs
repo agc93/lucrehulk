@@ -8,6 +8,8 @@ namespace Lucrehulk.Cli.Commands;
 public sealed class DevicesCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<CommonSettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(CommonSettings settings, CancellationToken ct)
     {
         var devices = await Client.GetDevicesAsync(ct);
@@ -18,6 +20,8 @@ public sealed class DevicesCommand(ILucrehulkClient client, CliOutput output, IH
 public sealed class StatusCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<CommonSettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(CommonSettings settings, CancellationToken ct)
     {
         var status = await Client.GetStatusAsync(ct);
@@ -29,6 +33,8 @@ public sealed class StatusCommand(ILucrehulkClient client, CliOutput output, IHo
 public sealed class WakeCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<ActionSettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(ActionSettings s, CancellationToken ct)
     {
         await Client.RunActionAsync(s.Device, new AdHocActionRequest("wake", null, null, s.Force), ct);
@@ -39,6 +45,8 @@ public sealed class WakeCommand(ILucrehulkClient client, CliOutput output, IHost
 public sealed class SleepCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<ActionSettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(ActionSettings s, CancellationToken ct)
     {
         await Client.RunActionAsync(s.Device, new AdHocActionRequest("sleep", null, null, s.Force), ct);
@@ -49,6 +57,8 @@ public sealed class SleepCommand(ILucrehulkClient client, CliOutput output, IHos
 public sealed class KeyCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<KeySettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(KeySettings s, CancellationToken ct)
     {
         await Client.RunActionAsync(s.Device, new AdHocActionRequest("key", s.KeyCode, null, s.Force), ct);
@@ -59,6 +69,8 @@ public sealed class KeyCommand(ILucrehulkClient client, CliOutput output, IHostA
 public sealed class LaunchCommand(ILucrehulkClient client, CliOutput output, IHostApplicationLifetime lifetime, RunContext run)
     : ClientCommand<LaunchSettings>(client, output, lifetime, run)
 {
+    protected override bool WaitsForDaemon => false;
+
     protected override async Task RunAsync(LaunchSettings s, CancellationToken ct)
     {
         if (!Extras.TryParse(s.Extra, out var extras, out var error)) throw new UsageException(error);

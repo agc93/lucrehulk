@@ -1,4 +1,5 @@
 using Lucrehulk.Cli.Commands;
+using Lucrehulk.Cli.Local;
 using Lucrehulk.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -10,17 +11,21 @@ namespace Lucrehulk.Cli;
 public static class CliApp
 {
     /// <summary>
-    /// Runs the CLI. Without <paramref name="client"/> the real socket client is used, resolved lazily so that
-    /// help and usage errors work without a runtime directory.
+    /// Runs the CLI. Without <paramref name="client"/> the commands go to the daemon through its socket, or run locally
+    /// when there is no daemon to reach (<see cref="RoutingClient"/>); both are created on first use, so help and usage
+    /// errors need neither a runtime directory nor a config. A given <paramref name="client"/> is used as is.
     /// </summary>
     public static async Task<int> RunAsync(string[] args, CliOutput output, ILucrehulkClient? client = null,
         RunContext? context = null, CancellationToken ct = default)
     {
+        var run = context ?? new RunContext(output);
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(output);
-        builder.Services.AddSingleton(context ?? new RunContext(output));
-        builder.Services.AddSingleton<ILucrehulkClient>(client ?? new LazyClient(() => new SocketLucrehulkClient(new LucrehulkPaths().SocketPath)));
+        builder.Services.AddSingleton(run);
+        builder.Services.AddSingleton(client ?? new RoutingClient(
+            new LazyClient(() => new SocketLucrehulkClient(new LucrehulkPaths().SocketPath)),
+            () => LocalClientFactory.Create(run), run));
         builder.Services.AddSpectreCommandApp(Configure(output));
         try
         {

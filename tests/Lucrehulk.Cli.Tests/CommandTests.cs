@@ -215,12 +215,13 @@ public class CommandTests
     [Fact]
     public async Task Unset_runtime_dir_with_the_real_client_is_exit_2()
     {
-        // The socket client is created lazily, so the unset runtime dir surfaces as a command failure.
+        // The socket client is created lazily, so the unset runtime dir surfaces as a command failure. A command that
+        // needs the daemon: an ad-hoc one would run locally, against the real config and adb server.
         var old = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         try
         {
             Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "");
-            var r = await Cli.RunAsync((ILucrehulkClient)null!, "devices");
+            var r = await Cli.RunAsync((ILucrehulkClient)null!, "recheck", "tv");
             Assert.Equal(2, r.Exit);
             Assert.Contains("XDG_RUNTIME_DIR", r.Err);
         }
@@ -243,7 +244,7 @@ public class CommandTests
     {
         var failures = 3;
         var c = new FakeClient { Fail = () => failures-- > 0 ? new DaemonConnectException("x") : null };
-        var r = await Run(c, "devices", "--wait", "5s");
+        var r = await Run(c, "recheck", "tv", "--wait", "5s");
         Assert.Equal(0, r.Exit);
         Assert.Equal(4, c.Calls.Count);
     }
@@ -253,7 +254,7 @@ public class CommandTests
     {
         var c = new FakeClient { Fail = () => new DaemonConnectException("x") };
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = await Run(c, "devices", "--wait", "500ms");
+        var r = await Run(c, "mode", "stop", "m", "--wait", "500ms");
         Assert.Equal(2, r.Exit);
         Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(5));
     }
@@ -262,7 +263,23 @@ public class CommandTests
     public async Task Without_wait_unavailable_is_not_retried()
     {
         var c = new FakeClient { Fail = () => new DaemonConnectException("x") };
-        await Run(c, "devices");
+        await Run(c, "recheck", "tv");
+        Assert.Single(c.Calls);
+    }
+
+    [Theory]
+    [InlineData("devices")]
+    [InlineData("status")]
+    [InlineData("wake tv")]
+    [InlineData("sleep tv")]
+    [InlineData("key tv K")]
+    [InlineData("launch tv --component a/.B")]
+    public async Task Wait_on_an_ad_hoc_command_does_not_wait_for_the_daemon(string command)
+    {
+        // These run locally without a daemon (the routing client does that), so --wait is not a wait for its socket.
+        var c = new FakeClient { Fail = () => new DaemonConnectException("x") };
+        var r = await Run(c, [.. command.Split(' '), "--wait", "5s"]);
+        Assert.Equal(2, r.Exit);
         Assert.Single(c.Calls);
     }
 
@@ -275,10 +292,10 @@ public class CommandTests
         var starter = Task.Run(async () =>
         {
             await Task.Delay(600, TestContext.Current.CancellationToken);
-            server = new StubServer((_, _, _) => new StubServer.Reply(200, "[]"), path);
+            server = new StubServer((_, _, _) => new StubServer.Reply(204), path);
         }, TestContext.Current.CancellationToken);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = await Cli.RunAsync(client, "devices", "--wait", "10s");
+        var r = await Cli.RunAsync(client, "recheck", "tv", "--wait", "10s");
         await starter;
         server!.Dispose();
         Assert.Equal(0, r.Exit);
@@ -320,7 +337,7 @@ public class CommandTests
         }
         using var client = new SocketLucrehulkClient(path);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = await Cli.RunAsync(client, "devices", "--wait", "700ms");
+        var r = await Cli.RunAsync(client, "recheck", "tv", "--wait", "700ms");
         Assert.Equal(2, r.Exit);
         Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(5));
         Assert.Contains("not running", r.Err);
@@ -411,6 +428,40 @@ public class CommandTests
     {
         var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), new ThrowingWriter()));
         ctx.Progress("x");
+    }
+
+    [Fact]
+    public void Note_writes_its_line_to_stderr_unless_quiet()
+    {
+        var err = new StringWriter();
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), err));
+        ctx.Note("lucrehulk: something");
+        Assert.Equal("lucrehulk: something" + Environment.NewLine, err.ToString());
+        ctx.Quiet = true;
+        ctx.Note("hidden");
+        Assert.DoesNotContain("hidden", err.ToString());
+    }
+
+    [Fact]
+    public void Note_never_throws()
+    {
+        var ctx = new RunContext(new CliOutput(Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings()), new ThrowingWriter()));
+        ctx.Note("x");
+    }
+
+    [Fact]
+    public async Task A_broken_stderr_does_not_fail_a_local_run_that_notes_it()
+    {
+        var console = Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings
+        {
+            Out = new Spectre.Console.AnsiConsoleOutput(new StringWriter()),
+        });
+        var output = new CliOutput(console, new ThrowingWriter());
+        var ctx = new RunContext(output);
+        var c = new FakeClient { OnCall = () => { ctx.RanLocally = true; ctx.ConfigDefined = true; } };
+        var exit = await CliApp.RunAsync(["wake", "tv"], output, c, ctx, TestContext.Current.CancellationToken);
+        Assert.Equal(0, exit);
+        Assert.Equal(["action tv"], c.Calls);
     }
 
     private sealed class ThrowingWriter : TextWriter
