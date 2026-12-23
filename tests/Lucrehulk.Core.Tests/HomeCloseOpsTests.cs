@@ -16,17 +16,22 @@ public sealed class HomeCloseOpsTests
 
     public HomeCloseOpsTests() => _ops = new DeviceOps(_time);
 
-    // Advances the fake clock in poll-sized steps while the operation under test waits on it.
-    private async Task<T> RunWithClock<T>(Task<T> op, TimeSpan max)
+    // A clock step that divides every poll (AwakePoll, ProcessPoll), so no wait runs past its bound; and more fake time
+    // than any operation here waits.
+    private static readonly TimeSpan ClockStep = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan ClockBudget = TimeSpan.FromMinutes(1);
+
+    // Drives the fake clock under an operation until it finishes. The fake device answers at once, so each step runs the
+    // operation up to its next wait. One still running after the budget of fake time is hung: it fails the test after
+    // 10 s of real time instead of blocking it.
+    private async Task RunWithClock(Task op)
     {
-        var spent = TimeSpan.Zero;
-        while (!op.IsCompleted && spent < max)
+        for (var spent = TimeSpan.Zero; !op.IsCompleted && spent < ClockBudget; spent += ClockStep)
         {
-            _time.Advance(DeviceOps.AwakePoll);
-            spent += DeviceOps.AwakePoll;
+            _time.Advance(ClockStep);
             await Task.Yield();
         }
-        return await op;
+        await op.WaitAsync(TimeSpan.FromSeconds(10), Ct);
     }
 
     [Fact]
@@ -45,7 +50,9 @@ public sealed class HomeCloseOpsTests
             if (++polls == 4) _device.Wakefulness = FakeWakefulness.Awake;
             return Task.CompletedTask;
         };
-        Assert.True(await RunWithClock(_ops.WaitUntilAwakeAsync(_device, Ct), DeviceOps.AwakeWait));
+        var wait = _ops.WaitUntilAwakeAsync(_device, Ct);
+        await RunWithClock(wait);
+        Assert.True(await wait);
         Assert.Equal(4, polls);
     }
 
@@ -54,7 +61,9 @@ public sealed class HomeCloseOpsTests
     {
         _device.Wakefulness = FakeWakefulness.Dozing;
         var start = _time.GetUtcNow();
-        Assert.False(await RunWithClock(_ops.WaitUntilAwakeAsync(_device, Ct), DeviceOps.AwakeWait * 3));
+        var wait = _ops.WaitUntilAwakeAsync(_device, Ct);
+        await RunWithClock(wait);
+        Assert.False(await wait);
         Assert.True(_time.GetUtcNow() - start >= DeviceOps.AwakeWait);
     }
 
@@ -331,8 +340,7 @@ public sealed class HomeCloseOpsTests
     {
         _device.Wakefulness = FakeWakefulness.Dozing;
         _device.OnShell(c => c.Contains("KEYCODE_WAKEUP"), new ShellResult(0, "", ""));
-        var op = _ops.HomeAsync(_device, Ct);
-        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => RunWithClock(op.ContinueWith(t => { t.GetAwaiter().GetResult(); return true; }, TaskScheduler.Default), DeviceOps.AwakeWait * 3));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => RunWithClock(_ops.HomeAsync(_device, Ct)));
         Assert.Equal("The device did not wake within 5 seconds; not pressing home.", ex.Message);
         Assert.DoesNotContain(_device.ShellCalls, c => c.Contains("KEYCODE_HOME"));
         Assert.Equal(0, _device.HomePressed);
@@ -365,17 +373,7 @@ public sealed class HomeCloseOpsTests
         _device.StartProcess(package);
     }
 
-    // Runs the close, advancing the fake clock (with a real pause so the continuation can re-arm its timer) until it finishes.
-    private async Task CloseAsync(string? package, bool now = false)
-    {
-        var op = _ops.CloseAsync(_device, package, now, Ct);
-        for (var i = 0; i < 2000 && !op.IsCompleted; i++)
-        {
-            _time.Advance(DeviceOps.ProcessPoll);
-            await Task.Delay(1, Ct);
-        }
-        await op;
-    }
+    private Task CloseAsync(string? package, bool now = false) => RunWithClock(_ops.CloseAsync(_device, package, now, Ct));
 
     private IEnumerable<string> Mutations() =>
         _device.ShellCalls.Where(c => c[0] == "input" || (c[0] == "am" && c[1] is "kill" or "force-stop"))
@@ -386,7 +384,7 @@ public sealed class HomeCloseOpsTests
     {
         StartForegroundApp();
         await CloseAsync(App);
-        Assert.Equal([$"input keyevent KEYCODE_HOME", $"am kill {App}"], Mutations());
+        Assert.Equal(["input keyevent KEYCODE_HOME", $"am kill {App}"], Mutations());
         Assert.DoesNotContain(App, _device.RunningPackages);
         Assert.Empty(_device.ForceStopped);
     }
