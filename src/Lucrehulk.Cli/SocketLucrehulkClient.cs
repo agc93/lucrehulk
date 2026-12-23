@@ -12,7 +12,8 @@ namespace Lucrehulk.Cli;
 /// Only a request that never reached the daemon fails with <see cref="DaemonConnectException"/>. HttpClient resends a
 /// request on a new connection when its connection closes before an answer; such a resend is refused for anything
 /// but a read (the daemon may already have run the command), and a resend that cannot connect is a lost connection,
-/// not a failure to connect. Connections are not kept alive, so every resend goes through the connect step.
+/// not a failure to connect. A connection is never reused (each request asks the daemon to close it, and the pool
+/// keeps none), so every request, and every resend, goes through the connect step.
 /// </remarks>
 public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
 {
@@ -30,7 +31,9 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
         var handler = new SocketsHttpHandler
         {
             ConnectCallback = (context, ct) => ConnectAsync(context.InitialRequestMessage, connect, ct),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(1),
+            // Never reuse a connection, whatever the server does with Connection: close. A request sent on a reused
+            // connection that drops is resent by HttpClient on a new one, which would then pass for its first.
+            PooledConnectionLifetime = TimeSpan.Zero,
         };
         _http = new HttpClient(handler, disposeHandler: true)
         {
@@ -145,7 +148,7 @@ public sealed class SocketLucrehulkClient : ILucrehulkClient, IDisposable
     private async Task<HttpResponseMessage> SendCoreAsync(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, path);
-        request.Headers.ConnectionClose = true; // a resend never finds a kept-alive connection: it must connect
+        request.Headers.ConnectionClose = true; // the daemon closes it too: one connection per request
         request.Options.Set(AttemptKey, new Attempt());
         if (body is not null)
         {

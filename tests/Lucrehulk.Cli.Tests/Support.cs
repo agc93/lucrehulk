@@ -78,6 +78,11 @@ public sealed class StubServer : IDisposable
     private readonly Func<string, string, string, Reply> _handler;
     public string Path { get; }
     public List<string> Requests { get; } = [];
+    /// <summary>The request line and headers of every request, as received.</summary>
+    public List<string> Heads { get; } = [];
+    private int _connections;
+    /// <summary>The connections accepted so far.</summary>
+    public int Connections => Volatile.Read(ref _connections);
 
     public StubServer(Func<string, string, string, Reply> handler, string? path = null, bool listen = true)
     {
@@ -102,6 +107,7 @@ public sealed class StubServer : IDisposable
             while (!_cts.IsCancellationRequested)
             {
                 var s = await _listener.AcceptAsync(_cts.Token);
+                Interlocked.Increment(ref _connections);
                 _ = Task.Run(() => Serve(s));
             }
         }
@@ -129,7 +135,11 @@ public sealed class StubServer : IDisposable
                 var body = new byte[len];
                 for (var read = 0; read < len;) read += await stream.ReadAsync(body.AsMemory(read), _cts.Token);
                 var text = Encoding.UTF8.GetString(body);
-                lock (Requests) Requests.Add($"{parts[0]} {parts[1]} {text}");
+                lock (Requests)
+                {
+                    Requests.Add($"{parts[0]} {parts[1]} {text}");
+                    Heads.Add(head.ToString());
+                }
                 var reply = _handler(parts[0], parts[1], text);
                 if (reply.Drop) return;
                 if (reply.Delay is { } d) await Task.Delay(d, _cts.Token);
