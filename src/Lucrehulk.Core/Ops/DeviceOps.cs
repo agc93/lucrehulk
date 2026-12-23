@@ -108,24 +108,89 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
     }
 
     /// <summary>Ends every process of the package (<c>am force-stop</c>); silent success when it is not running.</summary>
-    public async Task ForceStopAsync(IAdbDevice d, string package, CancellationToken ct)
-    {
-        RequirePackage(package);
-        var result = await d.ShellAsync(["am", "force-stop", package], ct);
-        if (result.ExitCode != 0)
-            throw new DeviceOperationException($"am force-stop {package} failed (exit {result.ExitCode}): {Output(result)}");
-    }
+    public Task ForceStopAsync(IAdbDevice d, string package, CancellationToken ct) => AmPackageAsync(d, "force-stop", package, ct);
 
     /// <summary>
     /// Asks the system to kill the package's background processes (<c>am kill</c>). It ends a backgrounded app but
     /// leaves the foreground app running (verified on a real device); silent success when it is not running.
     /// </summary>
-    public async Task KillAsync(IAdbDevice d, string package, CancellationToken ct)
+    public Task KillAsync(IAdbDevice d, string package, CancellationToken ct) => AmPackageAsync(d, "kill", package, ct);
+
+    private static async Task AmPackageAsync(IAdbDevice d, string verb, string package, CancellationToken ct)
     {
         RequirePackage(package);
-        var result = await d.ShellAsync(["am", "kill", package], ct);
+        var result = await d.ShellAsync(["am", verb, package], ct);
         if (result.ExitCode != 0)
-            throw new DeviceOperationException($"am kill {package} failed (exit {result.ExitCode}): {Output(result)}");
+            throw new DeviceOperationException($"am {verb} {package} failed (exit {result.ExitCode}): {Output(result)}");
+    }
+
+    private static readonly string[] NeverClose = ["android", "com.android.systemui"];
+
+    /// <summary>
+    /// Closes an app. <paramref name="package"/> null means the app in front. Refuses the system packages and the home
+    /// app. <paramref name="now"/> force-stops at once; otherwise the app is sent home, asked to be killed (which only
+    /// works once it is in the background) and force-stopped if it is still running afterwards. An app that is not
+    /// running needs nothing and succeeds.
+    /// </summary>
+    public async Task CloseAsync(IAdbDevice d, string? package, bool now, CancellationToken ct)
+    {
+        if (package is not null) RequirePackage(package);
+        var target = await ResolveCloseTargetAsync(d, package, ct);
+
+        if (now)
+        {
+            await ForceStopAsync(d, target, ct);
+            return;
+        }
+        if (!await IsRunningAsync(d, target, ct)) return;
+
+        await KeyAsync(d, "KEYCODE_HOME", ct);
+        await WaitAsync(LeaveForegroundWait, async () =>
+            !(await GetFocusedComponentsAsync(d, ct)).Any(c => c.StartsWith(target + "/", StringComparison.Ordinal)), ct);
+        await KillAsync(d, target, ct);
+        if (!await WaitAsync(KillWait, async () => !await IsRunningAsync(d, target, ct), ct))
+            await ForceStopAsync(d, target, ct);
+    }
+
+    // Polls the condition every ProcessPoll for up to max; true as soon as it holds.
+    private async Task<bool> WaitAsync(TimeSpan max, Func<Task<bool>> condition, CancellationToken ct)
+    {
+        var start = _time.GetTimestamp();
+        while (true)
+        {
+            if (await condition()) return true;
+            if (_time.GetElapsedTime(start) >= max) return false;
+            await Task.Delay(ProcessPoll, _time, ct);
+        }
+    }
+
+    private async Task<string> ResolveCloseTargetAsync(IAdbDevice d, string? package, CancellationToken ct)
+    {
+        var target = package;
+        if (target is null)
+        {
+            var packages = (await GetFocusedComponentsAsync(d, ct))
+                .Where(c => !IsLockScreenFocus(c) && c.Contains('/'))
+                .Select(c => c[..c.IndexOf('/')])
+                .Distinct()
+                .ToList();
+            if (packages.Count == 0)
+                throw new DeviceOperationException("nothing to close: no app has focus (the lock screen or a system window is showing)");
+            if (packages.Count > 1)
+                throw new DeviceOperationException($"more than one app has focus: {string.Join(", ", packages)}; name one");
+            target = packages[0];
+        }
+
+        if (NeverClose.Contains(target))
+            throw new DeviceOperationException($"{target} is part of the system and is never closed");
+        if (!Config.EntryRules.IsPackageName(target))
+            throw new DeviceOperationException($"nothing to close: the focused window '{target}' is not an app package");
+        var home = await GetHomePackageAsync(d, ct);
+        if (home is null && package is null)
+            throw new DeviceOperationException($"cannot tell which app is the home app, so not closing {target}; name the package");
+        if (target == home)
+            throw new DeviceOperationException($"{target} is the home app and is never closed");
+        return target;
     }
 
     /// <summary>

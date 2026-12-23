@@ -11,6 +11,7 @@ public static class ActionCatalog
         new WakeAction(),
         new SleepAction(),
         new HomeAction(),
+        new CloseAction(),
         new LaunchAction(),
         new KeyAction(),
     ];

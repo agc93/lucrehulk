@@ -1,3 +1,4 @@
+using Lucrehulk.Core.Actions;
 using Lucrehulk.Core.Adb;
 using Lucrehulk.Core.Config;
 using Lucrehulk.Core.Ops;
@@ -313,5 +314,225 @@ public sealed class HomeCloseOpsTests
         Assert.Equal("The device did not wake within 5 seconds; not pressing home.", ex.Message);
         Assert.DoesNotContain(_device.ShellCalls, c => c.Contains("KEYCODE_HOME"));
         Assert.Equal(0, _device.HomePressed);
+    }
+
+    // ---- IsRunning odd outcomes ----
+
+    [Fact]
+    public async Task IsRunning_IsTrue_WhenPidofExits1WithErrorOutput()
+    {
+        _device.OnShell(a => a[0] == "pidof", new ShellResult(1, "", "pidof: permission denied"));
+        Assert.True(await _ops.IsRunningAsync(_device, "com.example.app", Ct));
+    }
+
+    [Fact]
+    public async Task IsRunning_IsTrue_WhenPidofExits0WithNoOutput()
+    {
+        _device.OnShell(a => a[0] == "pidof", new ShellResult(0, "", ""));
+        Assert.True(await _ops.IsRunningAsync(_device, "com.example.app", Ct));
+    }
+
+    // ---- close ----
+
+    private const string App = "com.example.app";
+
+    private void StartForegroundApp(string package = App)
+    {
+        _device.AddKnownComponent($"{package}/.Main");
+        _device.FocusedComponent = $"{package}/.Main";
+        _device.StartProcess(package);
+    }
+
+    // Runs the close, advancing the fake clock (with a real pause so the continuation can re-arm its timer) until it finishes.
+    private async Task CloseAsync(string? package, bool now = false)
+    {
+        var op = _ops.CloseAsync(_device, package, now, Ct);
+        for (var i = 0; i < 2000 && !op.IsCompleted; i++)
+        {
+            _time.Advance(DeviceOps.ProcessPoll);
+            await Task.Delay(1, Ct);
+        }
+        await op;
+    }
+
+    private IEnumerable<string> Mutations() =>
+        _device.ShellCalls.Where(c => c[0] == "input" || (c[0] == "am" && c[1] is "kill" or "force-stop"))
+            .Select(c => string.Join(' ', c));
+
+    [Fact]
+    public async Task Close_Graceful_SendsHomeThenKills_AndDoesNotForceStop()
+    {
+        StartForegroundApp();
+        await CloseAsync(App);
+        Assert.Equal([$"input keyevent KEYCODE_HOME", $"am kill {App}"], Mutations());
+        Assert.DoesNotContain(App, _device.RunningPackages);
+        Assert.Empty(_device.ForceStopped);
+    }
+
+    [Fact]
+    public async Task Close_ForegroundAppWithNoPackage_IsClosed()
+    {
+        StartForegroundApp();
+        await CloseAsync(null);
+        Assert.Equal(["input keyevent KEYCODE_HOME", $"am kill {App}"], Mutations());
+        Assert.DoesNotContain(App, _device.RunningPackages);
+    }
+
+    [Fact]
+    public async Task Close_EscalatesToForceStop_WhenKillDoesNotWork()
+    {
+        _device.KillWorks = false;
+        StartForegroundApp();
+        await CloseAsync(App);
+        Assert.Equal(["input keyevent KEYCODE_HOME", $"am kill {App}", $"am force-stop {App}"], Mutations());
+        Assert.DoesNotContain(App, _device.RunningPackages);
+    }
+
+    [Fact]
+    public async Task Close_EscalatesToForceStop_WhenPidofIsNotSupported()
+    {
+        _device.PidofSupported = false;
+        StartForegroundApp();
+        // Unknown outcome counts as running, so even the start-of-sequence check passes and the kill wait times out.
+        await CloseAsync(App);
+        Assert.Equal(["input keyevent KEYCODE_HOME", $"am kill {App}", $"am force-stop {App}"], Mutations());
+    }
+
+    [Fact]
+    public async Task Close_OfAPackageThatIsNotRunning_DoesNothing()
+    {
+        await CloseAsync(App);
+        Assert.Empty(Mutations());
+    }
+
+    [Fact]
+    public async Task Close_Now_OnlyForceStops()
+    {
+        StartForegroundApp();
+        await CloseAsync(App, now: true);
+        Assert.Equal([$"am force-stop {App}"], Mutations());
+        Assert.DoesNotContain(App, _device.RunningPackages);
+    }
+
+    [Fact]
+    public async Task Close_Now_OfAPackageNotRunning_ForceStopsAnyway()
+    {
+        await CloseAsync(App, now: true);
+        Assert.Equal([$"am force-stop {App}"], Mutations());
+    }
+
+    [Fact]
+    public async Task Close_WithNoPackage_RefusesOnTheLockScreen()
+    {
+        StartForegroundApp();
+        _device.Locked = true;
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Equal("nothing to close: no app has focus (the lock screen or a system window is showing)", ex.Message);
+        Assert.Empty(Mutations());
+    }
+
+    [Fact]
+    public async Task Close_WithNoPackage_RefusesWhenNothingIsFocused()
+    {
+        _device.OnShell(a => a[^1].Contains("dumpsys window"), new ShellResult(1, "", ""));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.StartsWith("nothing to close", ex.Message);
+        Assert.Empty(Mutations());
+    }
+
+    [Fact]
+    public async Task Close_WithNoPackage_RefusesWhenTwoAppsAreInFront_NamingBoth()
+    {
+        _device.StartProcess("com.a.app");
+        _device.StartProcess("com.b.app");
+        _device.OnShell(a => a[^1].Contains("dumpsys window"), new ShellResult(0,
+            "  mCurrentFocus=Window{1a2b u0 com.a.app/com.a.app.Main}\n  mCurrentFocus=Window{3c4d u0 com.b.app/com.b.app.Main}\n", ""));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Equal("more than one app has focus: com.a.app, com.b.app; name one", ex.Message);
+        Assert.Empty(Mutations());
+        Assert.Equal(["com.a.app", "com.b.app"], _device.RunningPackages);
+    }
+
+    [Fact]
+    public async Task Close_WithNoPackage_RefusesWhenTheHomePackageIsUnknown()
+    {
+        StartForegroundApp();
+        _device.OnShell(a => a[0] == "cmd", new ShellResult(0, "", ""));
+        var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Contains("home app", ex.Message);
+        Assert.Empty(Mutations());
+    }
+
+    [Fact]
+    public async Task Close_WithAPackage_ProceedsWhenTheHomePackageIsUnknown()
+    {
+        StartForegroundApp();
+        _device.OnShell(a => a[0] == "cmd", new ShellResult(0, "", ""));
+        await CloseAsync(App);
+        Assert.DoesNotContain(App, _device.RunningPackages);
+    }
+
+    [Theory]
+    [InlineData("com.ss.squarehome2")]
+    [InlineData("com.android.systemui")]
+    [InlineData("android")]
+    public async Task Close_NeverClosesTheHomeAppOrSystemPackages_GivenOrInFront(string package)
+    {
+        // Given. ("android" has no dot, so it is not a valid package name and never reaches the device.)
+        _device.StartProcess(package);
+        foreach (var now in new[] { false, true })
+        {
+            if (package == "android")
+            {
+                await Assert.ThrowsAsync<ArgumentException>(() => CloseAsync(package, now));
+                continue;
+            }
+            var ex = await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(package, now));
+            Assert.Contains(package, ex.Message);
+        }
+        // In front.
+        _device.AddKnownComponent($"{package}/.Main");
+        _device.FocusedComponent = $"{package}/.Main";
+        await Assert.ThrowsAsync<DeviceOperationException>(() => CloseAsync(null));
+        Assert.Empty(Mutations());
+        Assert.Contains(package, _device.RunningPackages);
+    }
+
+    [Theory]
+    [InlineData("-x")]
+    [InlineData("a b")]
+    [InlineData("a;id")]
+    [InlineData("")]
+    [InlineData("a")]
+    public async Task Close_RejectsAHostilePackage_WithoutAnyShellCall(string package)
+    {
+        foreach (var now in new[] { false, true })
+            await Assert.ThrowsAsync<ArgumentException>(() => _ops.CloseAsync(_device, package, now, Ct));
+        Assert.Empty(_device.ShellCalls);
+        var problem = ActionCatalog.TryGet("close")!.Check(new ActionArgs(Package: package));
+        Assert.Equal(("package", EntryRules.InvalidPackage(package)), (problem!.Value.Field, problem.Value.Message));
+    }
+
+    [Fact]
+    public void CloseAction_CheckAcceptsNoPackageAndAValidOne_AndDescribesItself()
+    {
+        var action = ActionCatalog.TryGet("close")!;
+        Assert.Null(action.Check(new ActionArgs()));
+        Assert.Null(action.Check(new ActionArgs(Package: App, Now: true)));
+        Assert.Equal("close", action.Describe(new ActionArgs()));
+        Assert.Equal($"close {App}", action.Describe(new ActionArgs(Package: App)));
+    }
+
+    [Fact]
+    public async Task Close_PropagatesCancellation_DuringAWait()
+    {
+        _device.KillWorks = false;
+        StartForegroundApp();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var op = _ops.CloseAsync(_device, App, false, cts.Token);
+        _time.Advance(DeviceOps.ProcessPoll);
+        await Task.Yield();
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => op);
     }
 }

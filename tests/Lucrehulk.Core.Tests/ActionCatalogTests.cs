@@ -20,6 +20,9 @@ public sealed class ActionCatalogTests
         ["wake"] = new(new() { Action = "wake" }),
         ["sleep"] = new(new() { Action = "sleep" }),
         ["home"] = new(new() { Action = "home" }),
+        // Invalid is null: a package cannot be carried by AdHocActionRequest or ActionEntry yet, so invalid packages are
+        // checked at the surface level once they can (see CloseAction.Check tests in HomeCloseOpsTests for now).
+        ["close"] = new(new() { Action = "close" }),
         ["key"] = new(new() { Action = "key", Key = "KEYCODE_HOME" }, "key", new() { Action = "key", Key = "-x" }),
         ["launch"] = new(new() { Action = "launch", Launch = new() { Component = Component } }, "launch",
             new() { Action = "launch", Launch = new() }),
@@ -46,7 +49,7 @@ public sealed class ActionCatalogTests
 
     [Fact]
     public void UnknownMessageListsTheNames() =>
-        Assert.Equal("Unknown action. Use wake, sleep, home, launch or key.", ActionCatalog.UnknownMessage);
+        Assert.Equal("Unknown action. Use wake, sleep, home, close, launch or key.", ActionCatalog.UnknownMessage);
 
     [Fact]
     public void InfersTheShorthand()
@@ -75,6 +78,7 @@ public sealed class ActionCatalogTests
         var server = new FakeAdbServer();
         var device = server.AddDevice("SER1");
         device.AddKnownComponent(Component);
+        device.FocusedComponent = Component; // close with no package closes the app in front
         await action.RunAsync(ops, device, valid, Ct);
         Assert.NotEmpty(device.ShellCalls);
 
