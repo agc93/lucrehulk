@@ -97,6 +97,7 @@ public class CommandTests
         Assert.Equal("Closed com.simhub.client on tv." + Environment.NewLine, r.Out);
     }
 
+    // Null constructor arguments are fine: only the protected WaitsForDaemon property is read, nothing is run.
     private static bool WaitsForDaemon(Type command) =>
         (bool)command.GetProperty("WaitsForDaemon", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(Activator.CreateInstance(command, null, null, null, null))!;

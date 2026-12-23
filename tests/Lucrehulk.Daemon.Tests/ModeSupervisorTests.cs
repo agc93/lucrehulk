@@ -289,6 +289,20 @@ public sealed partial class ModeSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task StopForceStopsWithoutHomeWhenTheCloseEndActionSaysNow()
+    {
+        _options.Modes["dash"].End = [new ActionEntry { Action = "close", Package = "com.example.app", Now = true }];
+        var sup = Supervisor();
+        await sup.StartAsync("dash", Lease.Infinite, Bounded);
+        var started = Mutations(DashSerial).Count;
+
+        await sup.StopAsync("dash", Bounded);
+
+        Assert.Equal(["shell am force-stop com.example.app"], Mutations(DashSerial).Skip(started).ToList());
+        Assert.Contains("com.example.app", _dash.ForceStopped);
+    }
+
+    [Fact]
     public async Task StopRunsEndActionsAndMarksInactive()
     {
         var sup = Supervisor();

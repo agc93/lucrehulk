@@ -129,9 +129,9 @@ public sealed partial class DeviceOps(TimeProvider? time = null)
 
     /// <summary>
     /// Closes an app. <paramref name="package"/> null means the app in front. Refuses the system packages and the home
-    /// app. <paramref name="now"/> force-stops at once; otherwise the app is sent home (only if it holds focus), asked to be killed (which only
-    /// works once it is in the background) and force-stopped if it is still running afterwards. An app that is not
-    /// running needs nothing and succeeds.
+    /// app. <paramref name="now"/> force-stops at once; otherwise the app is sent home (only if it holds focus),
+    /// asked to be killed (which only works once it is in the background) and force-stopped if it is still running
+    /// afterwards. An app that is not running needs nothing and succeeds.
     /// </summary>
     public async Task CloseAsync(IAdbDevice d, string? package, bool now, CancellationToken ct)
     {

@@ -211,6 +211,18 @@ public sealed class DispatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task ACloseWithNowForceStopsWithoutHomeOrKill()
+    {
+        _s.Dash.StartProcess("com.example.app");
+
+        await _s.Dispatcher.RunActionAsync("dash", Req("close", package: "com.example.app", now: true), Bounded);
+
+        Assert.Contains("com.example.app", _s.Dash.ForceStopped);
+        Assert.Equal(0, TestStack.Count(_s.Dash, "KEYCODE_HOME"));
+        Assert.Equal(0, TestStack.Count(_s.Dash, "am kill"));
+    }
+
+    [Fact]
     public async Task HomeOnAnOfflineDeviceIsUnavailableAndNothingIsSent()
     {
         _s.Tracker.Set(TestStack.DashSerial, DeviceConnection.Offline);

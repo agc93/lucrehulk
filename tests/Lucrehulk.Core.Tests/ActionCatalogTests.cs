@@ -34,6 +34,22 @@ public sealed class ActionCatalogTests
             e.Package, e.Now);
 
     [Fact]
+    public void ToArgsCarriesPackageAndNowFromAnEntry()
+    {
+        var args = ActionCatalog.ToArgs(new ActionEntry { Action = "close", Package = "com.example.app", Now = true });
+        Assert.Equal("com.example.app", args.Package);
+        Assert.True(args.Now);
+    }
+
+    [Fact]
+    public void ToArgsCarriesPackageAndNowFromARequest()
+    {
+        var args = ActionCatalog.ToArgs(new AdHocActionRequest("close", null, null, false, "com.example.app", true));
+        Assert.Equal("com.example.app", args.Package);
+        Assert.True(args.Now);
+    }
+
+    [Fact]
     public void EveryActionHasARow() =>
         Assert.Equal(ActionCatalog.All.Select(a => a.Name).Order(), Table.Keys.Order());
 
