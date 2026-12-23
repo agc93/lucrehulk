@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Lucrehulk.Daemon/Lucrehulk.Daemon.csproj" />
+    <ProjectReference Include="../../src/Lucrehulk.Cli/Lucrehulk.Cli.csproj" />
     <ProjectReference Include="../Lucrehulk.Testing/Lucrehulk.Testing.csproj" />
   </ItemGroup>
 </Project>
