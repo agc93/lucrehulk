@@ -115,7 +115,7 @@ A `keep` entry is `[[modes.<name>.keep]]` with a `state`:
 
 **Give an action-only launch a `focus` in a `foreground` state.** Without one it can never be checked, so it is launched again at every check: a browser showing a URL reloads it every `check_interval` (every 10 seconds by default), and with `force_stop` the app restarts each time. `end` entries and named actions run once, so they need no `focus`.
 
-An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `home`, `close` (optionally with `package = "com.example.app"`, and `now = true` to force-stop at once; see [Home and close](#home-and-close)), `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`). Every command-line verb is also valid as an `end` entry or a named action. If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
+An `end` entry or a named action is a table with an `action` of `wake`, `sleep`, `home`, `close` (optionally with `package = "com.example.app"`, and `now = true` to force-stop at once; see [Home and close](#home-and-close)), `key` (with `key = "KEYCODE_..."`) or `launch` (with `launch = {...}`): every one-off device command (`wake`, `sleep`, `home`, `close`, `key`, `launch`) is also valid as an `end` entry or a named action. If `action` is omitted, an entry with `key` sends that key and an entry with only `launch` launches it.
 
 A `launch` table has:
 
@@ -138,7 +138,7 @@ At start the daemon checks, and exits with status 1 and a message naming the key
 - `reverse` and `forward` have a non-empty `ports` list, each entry of the form `tcp:<port>` with a port from 1 to 65535.
 - `foreground` has a `launch`; every `launch` (in `keep`, `end` and named actions) has a `component` or an `action`; a component is `package` or `package/Activity` made of letters, digits, `_`, `.` and `$`; an action and every extras key use letters, digits, `_` and `.`; none may start with `-`.
 - `setting` has `namespace` (`system`, `secure` or `global`), `key` (letters, digits, `_`, `.`) and `value`.
-- Every `end` entry and named action is `wake`, `sleep`, `home`, `close` (with an optional `package` that is an Android package name: a letter first, then letters, digits and `_`, with at least one `.`; and an optional `now`, true or false), `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.
+- Every `end` entry and named action is `wake`, `sleep`, `home`, `close` (with an optional `package` that is an Android package name: a letter first, then letters, digits and `_`, with at least one `.`, and not `com.android.systemui`, which is never closed; and an optional `now`, true or false), `key` (with `key` matching `KEYCODE_` followed by capitals, digits or `_`) or `launch` (with a valid `launch`); without `action`, an entry needs `key` or `launch`. Any other `action` is an error.
 
 ### Files and directories
 
@@ -200,9 +200,9 @@ lucrehulk close phone-a com.example.simhub --now
 
 With `--now` it force-stops the app straight away and does nothing else. A force-stopped app stays stopped until it is launched again, and receives no broadcasts in the meantime.
 
-`close` refuses (exit 1, nothing is closed) when nothing is in front (a lock screen or a system window has focus), when two apps are in front (the two displays of a foldable: name the one you mean), and when the target is the home app, `com.android.systemui` or `android`.
+`close` refuses (exit 1, nothing is closed) when nothing is in front (a lock screen or a system window has focus), when two apps are in front (the two displays of a foldable: name the one you mean), when the target is the home app, `com.android.systemui` or `android`, and when no package is named and the home app cannot be determined (for example when no default launcher is set, so HOME resolves to the system chooser): name the package then. A named `com.android.systemui` or `android` is refused before anything is sent to the device, and is a configuration error in an `end` entry or a named action.
 
-Every verb is also valid as a mode `end` entry or a named action, for example `end = [{ action = "close", package = "com.example.simhub" }, { action = "sleep" }]` or `{ action = "home" }`. In a request to the daemon's API, the ad-hoc action request takes the same optional `package` and `now`.
+Every one-off device command (`wake`, `sleep`, `home`, `close`, `key`, `launch`) is also valid as a mode `end` entry or a named action, for example `end = [{ action = "close", package = "com.example.simhub" }, { action = "sleep" }]` or `{ action = "home" }`. In a request to the daemon's API, the ad-hoc action request takes the same optional `package` and `now`.
 
 ### Using lucrehulk without the daemon
 
@@ -318,13 +318,16 @@ Startup time of `lucrehulk --help` from the published build, wall time over 10 r
 
 ### Verify on the rig
 
-Most of what `close` and `home` rely on was checked on one device (a Motorola Edge 50 Neo running Android 16). Before relying on `close` on a different device or Android version, run these against it (replace `<package>` with an app you can start and stop):
+On 2026-12-23 these facts that `close` and `home` rely on were checked on one device, a Motorola Edge 50 Neo running Android 16 with a default launcher set: the output and exit codes of `pidof`, the output of the HOME `resolve-activity` command below, that `am kill` ends an app in the background but not the app in front, that `am force-stop` ends an app and succeeds silently when it is not running, that the lock screen's focused window is `NotificationShade` and HOME does nothing there, and that HOME does not wake a sleeping device. None of this was checked on another device model, another Android version or a foldable. Before relying on `close` or `home` on such a device, run these against it (replace `<package>` with an app you can start and stop):
 
 - `adb shell pidof <package>`: prints the process ids and exits 0 while the app runs, and exits 1 with no output when it does not. `close` uses this to tell whether the app is running.
 - `adb shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN`: the last line should be `package/.Activity` of your launcher. `close` uses it to refuse to close the home app.
 - Put an app in the background (open it, then press HOME), run `adb shell am kill <package>`, then `adb shell pidof <package>`: it should now exit 1. If the app is still running, the graceful close falls back to a force-stop on that device.
 - With the app in front, run `adb shell am kill <package>` and then `pidof` again: the app should still be running, because `am kill` does not end the foreground app.
 - On a foldable, open an app on each display and run `adb shell dumpsys window | grep mCurrentFocus`: it should list a focused window on each display. `close` without a package refuses in that case and asks you to name one.
+- On a foldable with an app open on each display, run `adb shell input keyevent KEYCODE_HOME` and note which display goes to the home screen. `home` and the graceful `close` press HOME without naming a display, so if HOME acts on one display only, a graceful close of an app on the other display cannot send it to the background and ends with a force-stop.
+- On a device with no default launcher set (more than one launcher installed and none chosen as the default), run the `resolve-activity` command above: it may print `android/com.android.internal.app.ResolverActivity`, the system chooser. lucrehulk then cannot tell which app is the home app and refuses `close` without a package.
+- For each app you close, check that `adb shell pidof <package>` prints its process ids while it runs. For an app whose process is not named after its package, `pidof` prints nothing even while it runs (look for its processes in `adb shell ps -A`), so a graceful close of it finds nothing running, does nothing and reports success; `--now` force-stops it regardless.
 
 ## Optional: udev rule
 
