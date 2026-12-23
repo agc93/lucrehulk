@@ -160,7 +160,7 @@ lucrehulk <command> [options]
 
 Every command also accepts these options:
 
-- `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the device to be online (including a serial adb does not list yet). It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
+- `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the adb server and the device to be online (including a serial adb does not list yet). It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
 - `--quiet`: hide the note printed after a run without the daemon and the progress lines for starting adb. Errors are always printed.
 
 | Command | Does |

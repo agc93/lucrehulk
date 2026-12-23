@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using Lucrehulk.Adb;
 using Lucrehulk.Core;
 using Lucrehulk.Core.Adb;
@@ -16,8 +17,10 @@ namespace Lucrehulk.Cli.Local;
 /// </summary>
 /// <remarks>
 /// Every call that talks to adb first makes sure the server is reachable through <paramref name="connector"/> (which
-/// may start it), then reads the device list once (<see cref="IAdbServer.ListDevicesAsync"/>). There is no owner of a
-/// device here, so a forced command is the same as a plain one.
+/// may start it), then reads the device list once (<see cref="IAdbServer.ListDevicesAsync"/>). With
+/// <see cref="RunContext.Wait"/> a device command instead reads the list until the device is online, also while the
+/// server does not answer yet (the start command still runs at most once). There is no owner of a device here, so a
+/// forced command is the same as a plain one.
 /// </remarks>
 public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer server, AdbServerConnector connector,
     DeviceOps ops, RunContext context, TimeProvider time) : ILucrehulkClient
@@ -52,9 +55,9 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     }
 
     /// <summary>
-    /// Checks the request (before any adb traffic), waits up to <see cref="RunContext.Wait"/> for the device to resolve
-    /// and be online (one look without a wait: a serial adb does not list yet may appear while waiting) and runs the
-    /// command on it.
+    /// Checks the request (before any adb traffic), waits up to <see cref="RunContext.Wait"/> for the adb server to
+    /// answer and the device to resolve and be online (one look without a wait: a serial adb does not list yet may
+    /// appear while waiting) and runs the command on it.
     /// </summary>
     public async Task RunActionAsync(string device, AdHocActionRequest request, CancellationToken ct)
     {
@@ -65,7 +68,7 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
             var (_, serial) = _devices.Resolve(device, list);
             await AdHocActions.RunAsync(run, server, list, device, serial, ct).ConfigureAwait(false);
             return true;
-        }, ct).ConfigureAwait(false);
+        }, waitsForServer: context.Wait is not null, ct).ConfigureAwait(false);
         MarkRan();
     }
 
@@ -81,12 +84,16 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
     private static DaemonUnavailableException NeedsDaemon() =>
         new("Modes need the lucrehulk daemon, which is not running. " + ExitCodes.StartHint);
 
-    /// <summary>Makes sure the adb server is reachable, then runs <paramref name="work"/>; failures are mapped like the daemon's.</summary>
-    private async Task<T> WithAdbAsync<T>(Func<Task<T>> work, CancellationToken ct)
+    /// <summary>
+    /// Makes sure the adb server is reachable (which may start it, once), then runs <paramref name="work"/>; failures are
+    /// mapped like the daemon's. An unreachable server fails at once, unless <paramref name="waitsForServer"/>: then
+    /// <paramref name="work"/> runs anyway and waits for it.
+    /// </summary>
+    private async Task<T> WithAdbAsync<T>(Func<Task<T>> work, bool waitsForServer, CancellationToken ct)
     {
         try
         {
-            if (!await connector.TryEnsureReachableAsync(ct).ConfigureAwait(false))
+            if (!await connector.TryEnsureReachableAsync(ct).ConfigureAwait(false) && !waitsForServer)
                 throw ApiErrors.AdbServerUnreachable(connector.LastFailure ?? "unknown reason");
             return await work().ConfigureAwait(false);
         }
@@ -100,23 +107,41 @@ public sealed class LocalLucrehulkClient(LucrehulkOptions options, IAdbServer se
         new(await server.ListDevicesAsync(ct).ConfigureAwait(false));
 
     private Task<IReadOnlyList<DeviceInfo>> DevicesAsync(CancellationToken ct) =>
-        WithAdbAsync(async () => _devices.List(await ListAsync(ct).ConfigureAwait(false), includeUnconfigured: true), ct);
+        WithAdbAsync(async () => _devices.List(await ListAsync(ct).ConfigureAwait(false), includeUnconfigured: true),
+            waitsForServer: false, ct);
 
     /// <summary>
     /// Reads the device list, then again every <see cref="PollInterval"/> until the device resolves and is online or the
-    /// wait is over; returns the last list read.
+    /// wait is over; returns the last list read. An adb server that does not answer (the list fails to connect, or the
+    /// connection breaks) is not ready yet either: the wait goes on, and if the server still does not answer when it
+    /// is over, that is the error.
     /// </summary>
     private async Task<AdbList> WaitReadyAsync(string device, CancellationToken ct)
     {
         var deadline = time.GetUtcNow() + (context.Wait ?? TimeSpan.Zero);
-        var list = await ListAsync(ct).ConfigureAwait(false);
-        while (!(_devices.TryResolve(device, list, out _, out var serial) && list.GetConnection(serial) == DeviceConnection.Online)
-            && time.GetUtcNow() < deadline)
+        while (true)
         {
+            var (list, failure) = await TryListAsync(ct).ConfigureAwait(false);
+            if (list is not null && _devices.TryResolve(device, list, out _, out var serial)
+                && list.GetConnection(serial) == DeviceConnection.Online)
+                return list;
+            if (time.GetUtcNow() >= deadline)
+                return list ?? throw ApiErrors.AdbServerUnreachable(connector.LastFailure ?? failure!);
             await Task.Delay(PollInterval, time, ct).ConfigureAwait(false);
-            list = await ListAsync(ct).ConfigureAwait(false);
         }
-        return list;
+    }
+
+    /// <summary>One read of the device list, or why the adb server did not answer.</summary>
+    private async Task<(AdbList? List, string? Failure)> TryListAsync(CancellationToken ct)
+    {
+        try
+        {
+            return (await ListAsync(ct).ConfigureAwait(false), null);
+        }
+        catch (Exception e) when (e is SocketException or IOException)
+        {
+            return (null, e.Message);
+        }
     }
 
     /// <summary>Records what the config defines, after a successful run, for the closing note.</summary>

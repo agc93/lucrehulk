@@ -48,10 +48,21 @@ public sealed class LocalClientTests
             return inner.IsReachableAsync(ct);
         }
 
-        public Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
+        /// <summary>Lists that failed because the server did not answer.</summary>
+        public int FailedLists { get; private set; }
+
+        public async Task<IReadOnlyList<DeviceSnapshot>> ListDevicesAsync(CancellationToken ct)
         {
             Lists++;
-            return inner.ListDevicesAsync(ct);
+            try
+            {
+                return await inner.ListDevicesAsync(ct);
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                FailedLists++;
+                throw;
+            }
         }
 
         public IAsyncEnumerable<IReadOnlyList<DeviceSnapshot>> TrackDevicesAsync(CancellationToken ct) =>
@@ -335,12 +346,133 @@ public sealed class LocalClientTests
         _adb.AddDevice("SER1");
         _adb.Reachable = false;
 
-        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Client().RunActionAsync("tablet", Wake(), Ct));
+        // Without --wait it fails at once: the fake clock never moves.
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            Client().RunActionAsync("tablet", Wake(), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
 
         Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
         Assert.Equal("The adb server cannot be reached: nothing answers at 127.0.0.1:5037 and no adb.start_command is configured",
             ex.Message);
         Assert.Empty(_runner.Runs);
+        Assert.Equal(0, _server.Lists);
+    }
+
+    [Fact]
+    public async Task WithWaitAnAdbServerThatIsNotUpYetIsWaitedForAndThenTheCommandRuns()
+    {
+        // A login script racing the unit that runs adb: no start command, the server answers a second later.
+        var tablet = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _context.Wait = TimeSpan.FromSeconds(5);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task, () =>
+        {
+            if (_time.GetUtcNow() - start >= TimeSpan.FromSeconds(1)) _adb.Reachable = true;
+        });
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+        Assert.Equal(["SER1"], _server.Devices);
+        Assert.True(_server.FailedLists > 0);
+        Assert.Empty(_runner.Runs);
+        Assert.True(_time.GetUtcNow() - start < TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WithWaitAnAdbServerThatNeverAnswersIsUnreachableAfterTheWait()
+    {
+        var tablet = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _context.Wait = TimeSpan.FromSeconds(2);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("tablet", Wake(), Ct);
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Drive(task));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
+        Assert.Equal("The adb server cannot be reached: nothing answers at 127.0.0.1:5037 and no adb.start_command is configured",
+            ex.Message);
+        var elapsed = _time.GetUtcNow() - start;
+        Assert.True(elapsed >= TimeSpan.FromSeconds(2), $"gave up after {elapsed}");
+        Assert.True(elapsed < TimeSpan.FromSeconds(2) + 2 * TimeSpan.FromMilliseconds(250), $"gave up after {elapsed}");
+        Assert.True(_server.FailedLists > 1);
+        Assert.Empty(_server.Devices);
+        Assert.Empty(tablet.ShellCalls);
+        Assert.False(_context.ConfigDefined);
+    }
+
+    [Fact]
+    public async Task WithWaitAnAdbRestartDuringTheWaitDoesNotEndIt()
+    {
+        var tablet = _adb.AddDevice("SER1", DeviceConnection.Offline);
+        _context.Wait = TimeSpan.FromSeconds(5);
+        var start = _time.GetUtcNow();
+
+        var task = Client().RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task, () =>
+        {
+            var elapsed = _time.GetUtcNow() - start;
+            if (elapsed >= TimeSpan.FromMilliseconds(500) && elapsed < TimeSpan.FromMilliseconds(1500)) _adb.Reachable = false;
+            else if (elapsed >= TimeSpan.FromMilliseconds(1500))
+            {
+                _adb.Reachable = true;
+                _adb.SetConnection("SER1", DeviceConnection.Online);
+            }
+        });
+
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+        Assert.True(_server.FailedLists > 0);
+        Assert.Empty(_runner.Runs);
+    }
+
+    [Fact]
+    public async Task WithWaitAFailingStartCommandRunsOnceAndTheWaitGoesOn()
+    {
+        var tablet = _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _runner.OnRun = _ => 1;
+        _context.Wait = TimeSpan.FromSeconds(5);
+        var start = _time.GetUtcNow();
+
+        var task = Client(Configured(["adb", "start-server"])).RunActionAsync("tablet", Wake(), Ct);
+        await Drive(task, () =>
+        {
+            if (_time.GetUtcNow() - start >= TimeSpan.FromSeconds(1)) _adb.Reachable = true;
+        });
+
+        Assert.Single(_runner.Runs);
+        Assert.Equal([WakeArgv], tablet.ShellCalls);
+    }
+
+    [Fact]
+    public async Task WithWaitAStartCommandFailureIsTheReasonGivenAfterTheWait()
+    {
+        _adb.AddDevice("SER1");
+        _adb.Reachable = false;
+        _runner.OnRun = _ => 1;
+        _context.Wait = TimeSpan.FromSeconds(2);
+        var start = _time.GetUtcNow();
+
+        var task = Client(Configured(["adb", "start-server"])).RunActionAsync("tablet", Wake(), Ct);
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() => Drive(task));
+
+        Assert.Equal("The adb server cannot be reached: start_command failed (exit code 1)", ex.Message);
+        Assert.True(_time.GetUtcNow() - start >= TimeSpan.FromSeconds(2));
+        Assert.Single(_runner.Runs);
+        Assert.Empty(_server.Devices);
+    }
+
+    [Fact]
+    public async Task TheListingsDoNotWaitForTheAdbServer()
+    {
+        _adb.Reachable = false;
+        _context.Wait = TimeSpan.FromSeconds(5);
+
+        var ex = await Assert.ThrowsAsync<LucrehulkApiException>(() =>
+            Client().GetDevicesAsync(Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+
+        Assert.Equal(ErrorCodes.DeviceUnavailable, ex.Code);
         Assert.Equal(0, _server.Lists);
     }
 
