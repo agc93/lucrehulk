@@ -307,7 +307,7 @@ public class CommandTests
     {
         using var server = new StubServer((_, _, _) => new StubServer.Reply(200, Drop: true));
         using var client = new SocketLucrehulkClient(server.Path);
-        var r = await Cli.RunAsync(client, "key", "tv", "K", "--wait", "5s");
+        var r = await Cli.RunAsync(client, "recheck", "tv", "--wait", "5s");
         Assert.Equal(2, r.Exit);
         Assert.Single(server.Requests);
         Assert.Contains("may or may not have run", r.Err);

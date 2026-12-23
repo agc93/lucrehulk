@@ -104,6 +104,63 @@ public class SocketClientTests
         Assert.IsNotType<DaemonConnectException>(e);
     }
 
+    [Theory]
+    [InlineData("recheck")]
+    [InlineData("mode action")]
+    [InlineData("mode stop")]
+    [InlineData("wake")]
+    public async Task A_request_whose_connection_drops_after_sending_is_sent_once_and_not_a_connect_failure(string call)
+    {
+        using var server = new StubServer((_, _, _) => new StubServer.Reply(200, Drop: true));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var ct = TestContext.Current.CancellationToken;
+        var e = await Assert.ThrowsAsync<DaemonUnavailableException>(() => call switch
+        {
+            "recheck" => client.RecheckAsync("tv", ct),
+            "mode action" => client.RunModeActionAsync("m", "a", ct),
+            "mode stop" => client.StopModeAsync("m", ct),
+            _ => client.RunActionAsync("tv", new AdHocActionRequest("wake", null, null, false), ct),
+        });
+        Assert.IsNotType<DaemonConnectException>(e);
+        Assert.Contains("may or may not have run", e.Message);
+        Assert.Single(server.Requests);
+    }
+
+    [Theory]
+    [InlineData("devices")]
+    [InlineData("status")]
+    public async Task A_read_whose_daemon_vanishes_after_receiving_it_is_not_a_connect_failure(string call)
+    {
+        // The daemon reads the request, stops listening and drops the connection: HttpClient's own retry of the GET
+        // then fails to connect. A request did reach the daemon, so this is not "nothing was sent".
+        StubServer? server = null;
+        server = new StubServer((_, _, _) =>
+        {
+            server!.Dispose();
+            return new StubServer.Reply(200, Drop: true);
+        });
+        using var client = new SocketLucrehulkClient(server.Path);
+        var ct = TestContext.Current.CancellationToken;
+        var e = await Assert.ThrowsAsync<DaemonUnavailableException>(() =>
+            call == "devices" ? client.GetDevicesAsync(ct) : client.GetStatusAsync(ct));
+        Assert.IsNotType<DaemonConnectException>(e);
+        Assert.Contains("may or may not have run", e.Message);
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
+    public async Task A_read_whose_connection_drops_once_is_resent_and_answered()
+    {
+        var calls = 0;
+        using var server = new StubServer((_, _, _) => Interlocked.Increment(ref calls) == 1
+            ? new StubServer.Reply(200, Drop: true)
+            : Json(200, """[{"name":"tv","serial":"S","connection":"online","mode":null}]"""));
+        using var client = new SocketLucrehulkClient(server.Path);
+        var devices = await client.GetDevicesAsync(TestContext.Current.CancellationToken);
+        Assert.Single(devices);
+        Assert.Equal(2, server.Requests.Count);
+    }
+
     [Fact]
     public async Task Cancellation_is_honoured()
     {
