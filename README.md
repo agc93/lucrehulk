@@ -160,13 +160,13 @@ lucrehulk <command> [options]
 
 Every command also accepts these options:
 
-- `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the adb server and the device to be online (including a serial adb does not list yet). It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
+- `--wait <duration>` (for example `10s`, `2m`, `500ms`), useful right after login. For `mode start|stop|action` and `recheck` it keeps retrying for that long while the daemon socket does not accept connections. For `wake`, `sleep`, `key` and `launch` it never retries the daemon connection: with the daemon not up yet the command runs without it at once, and there `--wait` makes it wait up to that long for the adb server and the device to be online (including a serial adb does not list yet). With the daemon running, `--wait` does not wait for a configured device: the daemon answers at once when it is not online. It has no effect on `devices` and `status`. Without `--wait` a command does not wait.
 - `--quiet`: hide the note printed after a run without the daemon and the progress lines for starting adb. Errors and warnings are always printed.
 
 | Command | Does |
 |---|---|
 | `devices` | Lists configured devices: name, serial, connection (`Offline`, `Unauthorized`, `Online`) and the mode that owns each. Without the daemon it also lists the devices adb sees that are not configured, with `-` as the name. |
-| `status` | The device table and a table of every mode with its state, lease expiry, per-device connection, whether the states are satisfied and the last error. Without the daemon no mode is active, so each configured mode is listed as not active. |
+| `status` | The device table and a table of every mode with its state, lease expiry, per-device connection, whether the states are satisfied and the last error. Without the daemon the CLI cannot see which modes are active (it does not read the daemon's state); each configured mode is listed as not active. |
 | `wake <device>` | Wakes the device. |
 | `sleep <device>` | Puts the device to sleep. |
 | `key <device> <keycode>` | Sends an Android key code, for example `KEYCODE_HOME`. |
@@ -176,13 +176,13 @@ Every command also accepts these options:
 | `mode stop <mode>` | Ends a mode now: end actions, then restoring saved settings. Needs the daemon. |
 | `mode action <mode> <action>` | Runs one of the mode's named actions on its devices that are online. The mode must be active; if none of its devices is online the command fails (exit 1) and nothing is sent. Needs the daemon. |
 
-`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again). A `setting` the mode manages stays applied on the released device: its original value is restored only when the mode is later started and stopped again with that device. Without the daemon no mode owns a device, so `--force` is accepted and ignored.
+`wake`, `sleep`, `key` and `launch` also take `--force`: a device that belongs to an active mode refuses ad-hoc commands, and `--force` releases it from that mode first (the mode keeps running for its other devices, and the released device is no longer enforced until the mode is started again). A `setting` the mode manages stays applied on the released device: its original value is restored only when the mode is later started and stopped again with that device. Without the daemon nothing is refused and `--force` has no effect.
 
 ### Using lucrehulk without the daemon
 
 `devices`, `status`, `wake`, `sleep`, `key` and `launch` work when no daemon is running. `mode start`, `mode stop`, `mode action` and `recheck` always need the daemon and fail with exit code 2 when it cannot be reached.
 
-**Routing.** The CLI always tries the daemon first. It runs the command itself only when it could not reach the daemon at all: the socket does not exist or refuses the connection, or `XDG_RUNTIME_DIR` is not set to an absolute path. A daemon that accepted the connection and then failed or timed out is an error (exit 2), never a local run, and a command is never sent again after its connection was lost.
+**Routing.** The CLI always tries the daemon first. It runs the command itself only when it could not connect to the daemon at all (the socket is missing, refuses or rejects the connection, does not accept within 2 seconds, or `XDG_RUNTIME_DIR` is not set to an absolute path), or, for `wake`/`sleep`/`key`/`launch`, when the daemon answers that it does not know the device argument and the argument is not in the CLI's configuration. A daemon that accepted the connection and then failed or timed out is an error (exit 2), never a local run, and a device or mode command is never sent again after its connection was lost (`devices` and `status` may be re-read).
 
 **The device argument** is a configured name, a configured serial or, when there is no daemon or the daemon does not know the argument, a serial that adb lists right now. A serial that adb lists needs no configuration: with no config file at all the commands work with just adb. An argument that is none of these is an unknown device (exit 4).
 
@@ -190,19 +190,19 @@ Every command also accepts these options:
 
 - It reads the configuration like the daemon does; an invalid configuration is exit 1 with the key paths. It is only read when the command actually runs locally, so a broken configuration does not matter while the daemon answers, except for an argument the daemon does not know (the configuration is then read to tell whether it names that argument).
 - If adb is not running and `adb.start_command` is configured, it runs that command and prints `* adb server not running; starting it: ...` and `* adb server started` on standard error. A start command that does not exit within 30 seconds (one that runs the server in the foreground) delays the command by that long and prints a `warning:` line, which `--quiet` does not hide. Without a configuration there is no start command, so adb must already be running.
-- A device that is not online gets no command (exit 1). With `--wait` it waits for the device to come online first.
+- A device that is not online gets no command (exit 1). With `--wait` it first waits for the adb server to answer and the device to come online.
 - After a successful run, if the configuration defines any device or mode and no daemon answered, standard error gets `lucrehulk: daemon not running; ran '<command>' directly`. With no configuration there is no note. `--quiet` hides the note and the adb start lines, never an error.
 
-**Differences from the daemon.** Nothing owns a device without the daemon, so there is no refusal and `--force` has no effect. When a request is both for an unknown device and invalid, a local run reports the invalid request (exit 1) while the daemon reports the unknown device (exit 4). Concurrent local runs are not coordinated; there is no queue.
+**Differences from the daemon.** Without the daemon nothing is refused and `--force` has no effect. When a request is both for an unknown device and invalid, the CLI reports the invalid request (exit 1); the daemon's own API reports the unknown device. Concurrent local runs are not coordinated; there is no queue.
 
-**Limitations.** The CLI decides that there is no daemon by whether it can reach the daemon's socket. Where it cannot while a daemon is running (a cron job, a `sudo` or ssh session with a different or unset `XDG_RUNTIME_DIR`, or a daemon that does not accept within the 2 second connect timeout), a one-off command runs locally and may touch a device that an active mode owns, because the daemon's refusal does not apply. Run the CLI as the daemon's user with the daemon's `XDG_RUNTIME_DIR`. The same physical device listed under two serials (USB and a TCP address) is not recognised as one device.
+**Limitations.** The CLI decides that there is no daemon by whether it can reach the daemon's socket. Where it cannot while a daemon is running (a cron job, a `sudo` or ssh session with a different or unset `XDG_RUNTIME_DIR`, or a daemon that does not accept within the 2 second connect timeout), a one-off command runs locally and may touch a device that an active mode owns, because the daemon's refusal does not apply. Run the CLI as the daemon's user with the daemon's `XDG_RUNTIME_DIR`. The same physical device listed under two serials (USB and a TCP address) is not recognised as one device. Modes that were active when the daemon stopped stay active in its state and resume when it starts; a local run while it is stopped or restarting does not see them: it is not refused, and `status` shows them as not active.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | Usage error, an invalid configuration (for a run without the daemon), a failed command (for example the device is not online, a device command failed) or any other error. |
+| 1 | Usage error, an invalid configuration (when the CLI needs to read it), a failed command (for example the device is not online, a device command failed) or any other error. |
 | 2 | A command that needs the daemon (`mode ...`, `recheck`) cannot reach it, or `XDG_RUNTIME_DIR` is not set to an absolute path for it; or the daemon accepted a connection but failed, timed out or is not taking requests (it is starting up or stopping). `devices`, `status`, `wake`, `sleep`, `key` and `launch` run without the daemon instead when it cannot be reached at all. |
 | 3 | Refused: the device belongs to an active mode (use `--force`), the mode conflicts with another active mode on the same device, or the mode is not active (`mode action`). |
 | 4 | Unknown device, mode or action name. |
@@ -265,7 +265,7 @@ See [`docs/adb-client-requirements.md`](docs/adb-client-requirements.md) for wha
 
 **The daemon exits at once.** Exit 1 is a configuration error and the message lists the offending file or key paths (including a state or action missing a required field, such as `reverse` without `ports`); exit 2 means `XDG_RUNTIME_DIR` is unset or another daemon is already running. The unit does not restart on these.
 
-**`XDG_RUNTIME_DIR must be set to an absolute path`.** (For `mode ...` and `recheck`; the other commands then run without the daemon.) The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
+**`XDG_RUNTIME_DIR must be set to an absolute path`.** (For `mode ...` and `recheck`; the other commands then run without the daemon, even if one is running, and such a local run is not refused by that daemon's modes: see Limitations under [Using lucrehulk without the daemon](#using-lucrehulk-without-the-daemon).) The socket lives in the runtime directory, so the CLI and the daemon must see the same one. Run both from your normal login session (or from a systemd user unit). Over `sudo`, `su` or a bare cron job the variable is usually missing; set it to `/run/user/<uid>` for that command.
 
 **A device shows `Unauthorized`.** The phone has not accepted this computer's adb key. Unlock the phone and accept the "Allow USB debugging" prompt. `Offline` means the adb server sees the device but it is not responding; replug it. If a device never comes back until the adb server restarts, restart the server (do not use `adb reconnect`, which can leave the server unable to see the device).
 
